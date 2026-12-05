@@ -13,6 +13,7 @@ ENV/
 .model_cache/
 qdrant_storage/
 .pytest_cache/
+data/.reindex_locks/
 
 # Environment Variables & Secrets
 .env

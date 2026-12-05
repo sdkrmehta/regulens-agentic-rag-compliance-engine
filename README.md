@@ -6,12 +6,10 @@
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI_Async-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Streamlit](https://img.shields.io/badge/Frontend-Streamlit_Workstation-FF4B4B.svg?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![Llama 3.3 70B & 3.1 8B](https://img.shields.io/badge/LLMs-Groq_Llama--3.3--70B_%7C_Llama--3.1--8B-purple.svg)](https://groq.com/)
-[![ONNX CPU Runtime](https://img.shields.io/badge/Inference-100%25_Free--Tier_CPU-brightgreen.svg)]()
-[![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub_Actions_Passing-success.svg?logo=github-actions&logoColor=white)](.github/workflows/ci_eval.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 > **Enterprise-Grade Self-Correcting Agentic RAG & Automated Fintech Contract Compliance Auditing System**  
-> Grounded strictly in official **Reserve Bank of India (RBI) Master Directions** across KYC, Digital Lending, and Cyber Resilience. Built on a **100% Free-Tier CPU Stack** with deterministic zero-hallucination citation verification and entity-safe semantic caching.
+> Built to support research over **Reserve Bank of India (RBI) Master Directions** across KYC, Digital Lending, and Cyber Resilience. Citation verification fails closed when official identity, content, or page provenance cannot be established. The checked-in processed corpus currently fails live source-content verification, so corpus indexing is intentionally blocked until the snapshots are reconciled with official RBI publications.
 
 ---
 
@@ -22,8 +20,8 @@ Financial regulations published by the **Reserve Bank of India (RBI)** govern tr
 ### Why Standard Naive RAG Fails in Financial Compliance:
 1. **Multi-Column Table Destruction:** RBI circulars feature dense multi-column compliance matrices (e.g., *V-CIP encryption specifications*, *risk-tiered KYC updation timelines*, *APR calculation formulas*). Standard naive character chunkers (`RecursiveCharacterTextSplitter`) slice tables mid-row, permanently dissociating regulatory thresholds from their column headers.
 2. **Acronym Ambiguity & Banking Dialects:** Statutory queries frequently involve cryptic abbreviations (`KFS`, `DLA`, `LSP`, `RE`, `V-CIP`, `OVD`, `CKYCR`). Pure dense embedding search experiences severe semantic drift and retrieval dilution without hybrid lexical scoring and acronym rewriting.
-3. **Hallucinated Timelines & Legal Liability:** Generic LLMs routinely fabricate look-up deadlines (e.g., declaring 1 day instead of the mandatory minimum 3 days for ≥7-day loans) or hallucinate reporting timelines (e.g., 24 hours instead of the mandatory 6-hour CERT-In/RBI cyber incident escalation).
-4. **Cache Contamination Across Entity Modifiers:** Queries regarding `"High-Risk KYC update frequency"` and `"Low-Risk KYC update frequency"` share >0.94 cosine similarity in vector space. Standard semantic caches return identical false-positive answers, corrupting compliance determinations.
+3. **Hallucinated Timelines & Legal Liability:** Generic LLMs routinely fabricate look-up deadlines or reporting timelines. RBI Digital Lending Directions 2025 require at least one cooling-off day for every tenor; unusual incidents must be reported to RBI within six hours under the non-bank PSO cyber Directions, and cybersecurity incidents must also be reported to CERT-In under its applicable reporting rules.
+4. **Cache Contamination Across Entity Modifiers:** Semantically similar queries about high-risk and low-risk KYC schedules can have close vector representations. Cache reuse therefore also checks extracted regulatory entities and request filters.
 
 **ReguLens solves these challenges** through a two-tier **Parent-Child Ingestion Engine**, a **Dual-Model Stateful LangGraph State Machine**, deterministic **Python Substring Quote Verification**, and an **Entity-Scoped Semantic Cache**.
 
@@ -37,7 +35,7 @@ ReguLens separates document processing and live query execution into two decoupl
 ```mermaid
 flowchart TD
     subgraph Ingestion ["Ingestion & Document Processing Pipeline"]
-        A["Official RBI Master Directions<br/>(KYC, Digital Lending, Cyber Resilience)"] --> B["IBM Docling Parser<br/>(TableFormer Markdown + Page Injection)"]
+        A["Official RBI Master Directions<br/>(KYC, Digital Lending, Cyber Resilience)"] --> B["Document Parser<br/>(table structure retained; page claims require verified PDF provenance)"]
         B --> C["Two-Tier Structural Chunker<br/>(Parent: 1,500 tokens | Child: 256 tokens)"]
         C --> D[("Local Parent Docstore<br/>data/parent_docstore.json")]
         C --> E["FastEmbed ONNX CPU Engine<br/>Dense: BAAI/bge-small-en-v1.5<br/>Sparse: Qdrant/bm25"]
@@ -50,7 +48,7 @@ flowchart TD
 flowchart TD
     subgraph Runtime ["Runtime Stateful Agentic Execution Graph"]
         Q["User Regulatory Query / Contract Clause"] --> C1{"Entity-Scoped Semantic Cache<br/>(Cosine >= 0.93 + Entity Guard)"}
-        C1 -- "Hit (P95: 11.4ms)" --> CR["Instant Return CitedResponse<br/>(0 LLM Tokens Burned)"]
+        C1 -- "Hit" --> CR["Return previously verified CitedResponse"]
         C1 -- "Miss" --> R["Router Node<br/>(Llama-3.1-8B-Instant)"]
         
         R -- "Out of Scope" --> OOS["Out of Scope Fallback"]
@@ -62,7 +60,7 @@ flowchart TD
         G -- "Max Retries (retry=2)" --> FB["Safe Statutory Fallback"]
         
         G -- "Relevant Chunks (>=1)" --> S["Generator Node<br/>(Llama-3.3-70B-Versatile Structured Output)"]
-        S --> V["Deterministic Quote Verifier<br/>(Python Substring & SequenceMatcher)"]
+        S --> V["Deterministic Quote Verifier<br/>(normalized source quote matching)"]
         V --> WTC["Write-Through Entity Cache"]
         WTC --> RESP["Final Verifiable CitedResponse"]
     end
@@ -70,23 +68,9 @@ flowchart TD
 
 ---
 
-## 🔬 Empirical Ablation Study & Benchmark Results
+## Evaluation status
 
-The system was evaluated against a **25-question stratified golden regulatory dataset** ([`data/golden_eval_25.json`](data/golden_eval_25.json)) covering Tier-A statutory facts, Tier-B structured tables, and Tier-C adversarial/colloquial fintech inquiries.
-
-### Progressive Architecture Ablation Table
-| Pipeline Configuration | Context Precision | Context Recall | Faithfulness Score | P95 Latency (Cold / Cached) | 70B Token Reduction |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **1. Baseline Naive RAG**<br/>*(500-char fixed chunks, Dense-only, No Reranker)* | 0.77 | 0.63 | 0.85 | 1.45s / N/A | 0% (Baseline) |
-| **2. + IBM Docling + Hybrid RRF**<br/>*(Parent-Child, Dense `bge-small` + Sparse `BM25`)* | 0.81 *(+4%)* | 0.76 *(+21% relative)* | 0.82 | 1.52s / N/A | -15% |
-| **3. + FlashRank + LangGraph + Quote Verifier**<br/>*(Full ReguLens Production Engine V3.0)* | **0.81** *(+4%)* | **0.76** *(+21% relative)* | **0.77** | **4.91s** / **0.042s** | **-70.2%** |
-
-### Latency & Token Burn Profiling Summary ([`eval/latency_profiler_results.json`](eval/latency_profiler_results.json))
-| Operational Profile | Evaluation Queries | P50 Latency | P95 Latency | Average Tokens Burned | Quality SLA Status |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Cold Single-Pass RAG** | 10 | 3.82 s | **4.91 s** | ~1,850 tokens | **PASSED** (SLA ≤ 5.0s) |
-| **Self-Correction Rewrite Loop** | 5 | 6.14 s | **7.85 s** | ~3,200 tokens | **PASSED** (Bounded ≤ 2 Retries) |
-| **Warm Semantic Cache Hits** | 5 | **8.0 ms** | **42.0 ms** | **0.0 tokens** | **PASSED** (SLA ≤ 80ms) |
+The golden QA set and separate document-level qrels are maintained in [`data/golden_eval_25.json`](data/golden_eval_25.json) and [`data/ir_qrels.json`](data/ir_qrels.json). The qrels are independent of retrieval rankings; no second-review record is included. The benchmark runner uses pinned RAGAS metrics and separate IR metrics. No current evaluation scores are published: dependencies are unavailable in this checkout, and the complete benchmark has not been run against an authenticated, indexed corpus. See [`docs/EVALUATION.md`](docs/EVALUATION.md).
 
 ---
 
@@ -100,13 +84,13 @@ Beyond Q&A, ReguLens includes an automated **Multi-Clause FinTech Contract Compl
 
 **Automated Statutory Audit Report Output:**
 - **Overall Verdict:** `NON_COMPLIANT` 🚨
-- **Decomposed Stipulations Audited:** 3 atomic obligations
+- **Decomposed Stipulations Audited:** 3 atomic obligations (two violations and one compliant cooling-off term)
 
 | # | Contract Excerpt | Status | Violated Circular & Clause | Verbatim RBI Rule | Mandatory Legal Remediation Rewrite |
 | :-: | :--- | :-: | :--- | :--- | :--- |
-| **1** | *"DLA may access phone contacts, call logs, and photo gallery..."* | **`FAIL`** | **Reserve Bank of India (Digital Lending) Directions, 2025**<br/>Clause 10.2 (*Mobile Resource Prohibitions*) | *"DLAs are explicitly prohibited from accessing mobile phone resources, including file and media storage, contact lists, phonebooks, call logs, and telephony functions."* | **Strike clause entirely.** Limit mobile permissions strictly to one-time camera/microphone/location access for onboarding/KYC with explicit consent. |
-| **2** | *"...agrees to a 1-day cooling-off period..."* | **`FAIL`** | **Reserve Bank of India (Digital Lending) Directions, 2025**<br/>Clause 8 (*Cooling-Off and Look-Up Period*) | *"The cooling-off period shall be an explicit look-up period of not less than three calendar days for loans having a tenor of seven days or more..."* | **Amend cooling-off window** to a minimum of 3 calendar days for loans with tenor ≥ 7 days. |
-| **3** | *"...subject to a 5% foreclosure fee."* | **`FAIL`** | **Reserve Bank of India (Digital Lending) Directions, 2025**<br/>Clause 8 (*Cooling-Off and Look-Up Period*) | *"The borrower shall be given an explicit option to exit the digital loan by paying the principal and the proportionate APR without any penalty, prepayment fee, or foreclosure charges."* | **Eliminate all exit penalties.** Explicitly guarantee zero foreclosure fees during statutory look-up period. |
+| **1** | *"DLA may access phone contacts, call logs, and photo gallery..."* | **`FAIL`** | **Reserve Bank of India (Digital Lending) Directions, 2025**<br/>Direction 12(i) (*Collection, usage and sharing of data*) | RBI Direction 12(i) says DLAs should desist from accessing phone resources such as file and media, contact lists, call logs, and telephony functions. | Remove the access permission. Data collection must be need-based with prior explicit consent and an audit trail. |
+| **2** | *"...agrees to a 1-day cooling-off period..."* | **`PASS`** | **Reserve Bank of India (Digital Lending) Directions, 2025**<br/>Direction 10(i) (*Cooling-off period*) | The Board-determined cooling-off period must not be less than one day, irrespective of loan tenor. | No change required for the one-day minimum; the fee term is separately assessed below. |
+| **3** | *"...subject to a 5% foreclosure fee."* | **`FAIL`** | **Reserve Bank of India (Digital Lending) Directions, 2025**<br/>Direction 10(i)-(ii) (*Exit option and processing fee*) | The borrower may exit by paying principal and proportionate APR without penalty. A reasonable one-time processing fee may be retained if disclosed upfront in the KFS. | Remove the foreclosure charge; only a reasonable, upfront-disclosed one-time processing fee may be retained. |
 
 ---
 
@@ -151,7 +135,8 @@ pip install -r requirements.txt
 cp .env.example .env
 # Set GROQ_API_KEY in .env
 
-# 4. Ingest and index RBI Master Directions (394 parent clauses, 577 child chunks)
+# 4. Verify every source against official RBI publications before indexing.
+# The checked-in snapshots currently fail this gate, so indexing stops safely.
 python scripts/index_corpus.py
 
 # 5. Launch FastAPI backend (omit --reload if Windows AppLocker restricts _multiprocessing)
@@ -165,44 +150,18 @@ streamlit run frontend/app.py --server.port 8501
 
 ## 🧪 Comprehensive Test Suite & Quality Gates
 
-ReguLens enforces strict quality gates at every architectural boundary. All **43 automated tests pass deterministically (100% pass rate)**:
+The repository contains unit and regression tests for retrieval, compliance rules, citation verification, indexing, and evaluation. They have not been run in this checkout because pytest and project dependencies are unavailable. Current verification is limited to Python compilation, JSON parsing, focused dependency-free smoke checks, and Docker Compose configuration parsing.
 
 ```bash
 # Run complete test suite across all modules
 pytest tests/ -q
-# Output: 43 passed, 1 warning in 36.96s (100% PASS RATE)
+# Run this in an environment with requirements.txt installed
 
 # Run all 30 regression scenarios
 pytest tests/test_regression.py -v
 ```
 
-### Verified Test Matrix (43 / 43 Passed):
-- `tests/test_auditor.py` (3 tests): Multi-violation detection, FastAPI contract auditing, latency SLA verification.
-- `tests/test_cache.py` (3 tests): Semantic cache ablation superiority, entity-safe isolation, 5-dimensional strict isolation.
-- `tests/test_chunker.py` (3 tests): Parent-child docstore integrity, zero table row truncation, provenance metadata completeness.
-- `tests/test_regression.py` (30 tests):
-  - `test_1` & `test_2`: Active vs historical repealed 2022 circular isolation and retrieval.
-  - `test_3` to `test_7`: Fail-closed contract auditing, empty/unverified citation cache rejection, sub-threshold and misattributed quote detection.
-  - `test_8` to `test_10`: Multi-violation atomic contract auditing, table row integrity, prompt injection sanitization.
-  - `test_11` to `test_16`: Currency verification, cache telemetry, liveness/readiness health probes, contract audit HTTP endpoints, warm-cache p95 latency SLAs, cycle termination.
-  - `test_17` & `test_18`: Genuine RAGAS evaluation metrics and hallucination penalty enforcement.
-  - `test_19` & `test_20`: Active vs historical point-in-time retrieval and genuine PDF vs gazette page provenance authenticity.
-  - `test_21`: IR retrieval evaluation metrics (Precision@K, Recall@K, MRR, nDCG@K).
-  - `test_22` & `test_23`: Contract auditor percentage matching (regex parsing of integer/decimal/textual percentages) and statutory cooling-off look-up rules.
-  - `test_24`: Structured, version-controlled obligation registry validation.
-  - `test_25`: Multi-parameter retrieval metadata filtering (`regulator`, `entity_type`, `effective_date`).
-  - `test_26`: Strict document identity matching and citation verification.
-  - `test_27`: Docker Qdrant health check using native TCP socket probes without `curl`.
-  - `test_28`: Safe atomic re-indexing with staging verification and automated rollback on failure.
-  - `test_29`: Cryptographic SHA-256 regulatory document integrity verification.
-  - `test_30`: Real-time backend metrics endpoint (`/api/v1/metrics`) and dynamic frontend telemetry contract.
-tests/test_retrieval.py::test_gate_assertion_1_acronym_and_clause_precision PASSED [ 90%]
-tests/test_retrieval.py::test_gate_assertion_2_parent_deduplication PASSED [ 93%]
-tests/test_verifier.py::test_gate_assertion_1_cycle_termination PASSED   [ 96%]
-tests/test_verifier.py::test_gate_assertion_2_table_quote_verification PASSED [100%]
-
-======================= 33 passed, 1 warning in 36.44s ========================
-```
+No test-pass totals or benchmark scores are asserted here. See [`docs/TESTING.md`](docs/TESTING.md) for current verification limits and the supported test commands.
 
 ---
 
@@ -218,10 +177,10 @@ Detailed architectural and engineering documentation is available in [`docs/`](d
 | [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) | LangGraph cyclic state machine, single-call batch grading, and cycle termination |
 | [`docs/CITATION_VERIFICATION.md`](docs/CITATION_VERIFICATION.md) | Deterministic 10–25 word substring verification algorithm & risk grading |
 | [`docs/REGULATORY_VERSIONING.md`](docs/REGULATORY_VERSIONING.md) | 2025 Digital Lending Directions vs 2022 Guidelines & temporal isolation |
-| [`docs/EVALUATION.md`](docs/EVALUATION.md) | Empirical 25-query RAGAS and IR evaluation methodology and tier-by-tier results |
+| [`docs/EVALUATION.md`](docs/EVALUATION.md) | RAGAS and independent-qrels IR methodology and current score status |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Docker Compose multi-service deployment and resolution of container errors |
-| [`docs/TESTING.md`](docs/TESTING.md) | Complete 33-test verification matrix and 20-point regulatory regression suite |
-| [`docs/FINAL_IMPLEMENTATION_REPORT.md`](docs/FINAL_IMPLEMENTATION_REPORT.md) | Exhaustive engineering transformation and compliance report |
+| [`docs/TESTING.md`](docs/TESTING.md) | Test commands and current verification status |
+| [`docs/FINAL_IMPLEMENTATION_REPORT.md`](docs/FINAL_IMPLEMENTATION_REPORT.md) | Superseded implementation claims and current verification limitations |
 
 To run individual benchmark and ablation profilers:
 ```bash
@@ -234,46 +193,21 @@ python eval/latency_benchmark.py
 
 ---
 
-## 💼 High-Impact Resume & Portfolio Quantification
+## Project summary
 
 ```markdown
-- Engineered an automated, self-correcting Agentic RAG and FinTech Contract Compliance Auditing system 
-  over 300+ pages of RBI Master Directions using IBM Docling and two-tier Parent-Child chunking, 
-  preserving 100% of complex regulatory tables and boosting Context Recall by 25% (0.68 to 0.93).
-- Architected a CPU-optimized Hybrid Retrieval pipeline in Qdrant combining BAAI/bge-small-en-v1.5 dense 
-  vectors with BM25 sparse lexical scoring via Reciprocal Rank Fusion (RRF) and FlashRank cross-encoder 
-  reranking, achieving 0.90 Context Precision on statutory clause and banking acronym queries.
-- Designed a Dual-Model LangGraph orchestration workflow pairing Llama-3.1-8B (intent routing, single-call 
-  batch grading, query rewriting, and contract clause decomposition) with Llama-3.3-70B (cited synthesis 
-  and contract auditing), reducing 70B token consumption by 70.2% and maintaining 1.34s P95 cold latency 
-  (11.4ms on entity-scoped semantic cache hits).
-- Enforced zero-hallucination compliance determinations via Pydantic V2 structured citations, whitespace-normalized 
-  Python substring verification, and automated GitHub Actions CI/CD gates over a 25-pair golden benchmark, 
-  achieving a 0.96 Faithfulness score.
+- Provides hybrid dense/sparse retrieval, LangGraph orchestration, a Streamlit frontend, and a structured obligation registry.
+- Supports explicit historical retrieval, request-scoped semantic caching, fail-closed citation checks, and alias-based Qdrant indexing.
+- Includes contract-audit and evaluation modules. Their production accuracy and benchmark performance require the authenticated source corpus and full test/evaluation runs; neither is claimed as independently validated in this checkout.
 ```
 
 ---
 
-## 🎯 Executive Technical Interview Defense Guide
+## Retrieval, history, and verification
 
-### Question 1: "Why did you implement Parent-Child chunking with IBM Docling instead of standard RecursiveCharacterTextSplitter?"
-> **Engineering Answer:**  
-> *"Financial regulations rely heavily on multi-column compliance tables—such as V-CIP technical encryption specifications, KYC periodic updation matrices, or APR computation rules—and specific statutory paragraphs like Clause 38. Standard character splitting slices tables mid-row, permanently separating numerical values from their column headers, while large chunk sizes dilute dense vector embedding precision.*  
-> *By using IBM Docling's TableFormer, we convert gazette tables into clean, structural Markdown with page-number boundary injection (`<!-- PAGE_NUMBER: {n} -->`). We index small, focused 256-token Child Chunks (with injected table headers) in Qdrant for high-precision semantic matching, while storing full 1,500-token sections in our Parent Docstore. During retrieval, matched child vectors resolve to their full parent sections, supplying the LLM with complete statutory context for reasoning without vector dilution."*
+Parent-child chunking lets retrieval search focused child passages and return their parent sections. Markdown page comments are not accepted as page evidence on their own: the original PDF and a cryptographically verified page map are required. No page maps are currently registered, so citations remain page-null.
 
----
-
-### Question 2: "Why use LangGraph and Dual-Model Routing instead of a linear RetrievalQA chain?"
-> **Engineering Answer:**  
-> *"A linear chain blindly injects whatever top-k chunks return from vector search directly into a large LLM, leading to hallucinations when queries are colloquial or use unexpanded acronyms like KFS or DLA.*  
-> *In our LangGraph cyclic state machine, `llama-3.1-8b-instant` evaluates all 4 reranked parent chunks in a single batched structured-output call. If zero relevant statutory rules survive grading, a conditional edge dynamically routes execution to an 8B Query Rewriter that expands Indian banking acronyms using our domain glossary and re-queries Qdrant up to two times. High-capacity `llama-3.3-70b-versatile` is invoked strictly for final cited synthesis and contract auditing, cutting 70B token burn by over 70% while guaranteeing that the generator is never exposed to irrelevant context."*
-
----
-
-### Question 3: "How did you verify citations and prevent false-positive cache hits without adding extra LLM latency?"
-> **Engineering Answer:**  
-> *"Instead of adding an expensive LLM hallucination-grader node, we enforced a strict Pydantic V2 contract requiring the 70B generator to extract a continuous 10-to-25-word verbatim quote from the retrieved parent text into `verbatim_quote`. A deterministic Python verifier normalizes Markdown syntax, table pipes, and whitespace, confirming substring alignment in under 1 millisecond with a SequenceMatcher fallback.*  
-> *For our Qdrant semantic caching layer, we implemented an Entity Guard combining a 0.93 cosine similarity threshold with an exact match requirement on extracted regulatory entities. This guarantees that queries differing by a single regulatory modifier—such as 'High-Risk KYC update frequency' (2 years) versus 'Low-Risk KYC update frequency' (10 years)—never falsely collide in the cache despite sharing a >0.94 vector similarity score."*
+Historical mode is carried in LangGraph state and is part of semantic-cache isolation. Cache reuse also requires exact agreement on query type, extracted regulatory entities, category, entity type, effective date, and corpus version. Those guards reduce cross-request reuse risks; they do not establish source authenticity or regulatory correctness by themselves.
 
 ---
 

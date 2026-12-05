@@ -1,4 +1,9 @@
 from pathlib import Path
+import ast
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 import pytest
 
@@ -17,8 +22,150 @@ def test_dashboard_uses_verified_integrity_and_dynamic_metrics():
 
 def test_qdrant_healthcheck_requires_real_http_200_without_curl():
     compose = Path("docker-compose.yml").read_text(encoding="utf-8").split("fastapi-backend:")[0]
-    assert "/readyz" in compose and "GET /readyz" in compose and " 200 " in compose
-    assert "curl" not in compose.lower()
+    assert "/readyz" in compose and "busybox" in compose and "wget" in compose
+    assert "qdrant/qdrant:v1.13.6" in Path("Dockerfile.qdrant").read_text(encoding="utf-8")
+
+
+def test_readiness_probe_rejects_http_failure_and_recovers():
+    state = {"ready": False}
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if state["ready"] else 503)
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/readyz"
+    try:
+        with pytest.raises(HTTPError) as error:
+            urlopen(url, timeout=1)
+        assert error.value.code == 503
+        state["ready"] = True
+        with urlopen(url, timeout=1) as response:
+            assert response.status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_metrics_and_docstore_resolve_after_collection_alias_promotion(tmp_path, monkeypatch):
+    from src.retrieval import vector_store
+
+    store = vector_store.RBIHybridVectorStore.__new__(vector_store.RBIHybridVectorStore)
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    active_target = {"name": "prod_v1"}
+    store._alias_target = lambda alias: active_target["name"]
+    assert store.refresh_active_collection() == "prod_active"
+    active_target["name"] = "prod_v2"
+    assert store.refresh_active_collection() == "prod_active"
+
+    path = tmp_path / "parents.json"
+    path.write_text('{"old": {"text": "old"}}', encoding="utf-8")
+    monkeypatch.setattr(vector_store, "_PARENT_DOCSTORE", None)
+    first = vector_store.get_parent_docstore(str(path))
+    assert "old" in first
+    path.write_text('{"new": {"text": "refreshed"}}', encoding="utf-8")
+    second = vector_store.get_parent_docstore(str(path))
+    assert "new" in second and "old" not in second
+
+
+def test_metrics_endpoint_refreshes_active_alias_before_counting(monkeypatch):
+    from src.api import main as api
+
+    counted = []
+    class Store:
+        collection_name = "old_physical_collection"
+        def refresh_active_collection(self):
+            self.collection_name = "prod_active"
+            return self.collection_name
+    class Client:
+        def get_collection(self, name):
+            counted.append(name)
+            return type("Collection", (), {"points_count": 12})()
+    class Cache:
+        def get_telemetry(self):
+            return {"hits": 0, "misses": 0}
+
+    monkeypatch.setattr(api, "lifespan_state", {
+        "client": Client(), "vector_store": Store(), "cache": Cache()
+    })
+    monkeypatch.setattr(api, "get_parent_docstore", lambda: {"p": {}})
+    monkeypatch.setattr(api, "verify_regulatory_document_integrity", lambda: {"all_valid": False})
+    metrics = api.get_system_metrics()
+    assert counted == ["prod_active"]
+    assert metrics["indexed_chunks"] == 12
+    assert metrics["indexed_chunks_available"] is True
+
+
+def test_metrics_expose_qdrant_failure_instead_of_presenting_zero_as_live_count(monkeypatch):
+    from src.api import main as api
+    class Store:
+        def refresh_active_collection(self):
+            return "prod_active"
+    class Client:
+        def get_collection(self, name):
+            raise RuntimeError("Qdrant unavailable")
+    class Cache:
+        def get_telemetry(self):
+            return {"hits": 0, "misses": 0}
+    monkeypatch.setattr(api, "lifespan_state", {
+        "client": Client(), "vector_store": Store(), "cache": Cache()
+    })
+    monkeypatch.setattr(api, "get_parent_docstore", lambda: {})
+    monkeypatch.setattr(api, "verify_regulatory_document_integrity", lambda: {"all_valid": False})
+    metrics = api.get_system_metrics()
+    assert metrics["indexed_chunks"] == 0
+    assert metrics["indexed_chunks_available"] is False
+
+
+def test_alias_listing_failure_never_falls_back_to_physical_collection():
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class Client:
+        def get_collection_aliases(self):
+            raise RuntimeError("simulated Qdrant alias listing failure")
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = Client()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod"
+    assert store.refresh_active_collection() == "prod_active"
+
+
+@pytest.mark.parametrize("script_path", ["scripts/index_corpus.py", "scripts/reindex_all.py"])
+def test_all_indexing_entrypoints_compensate_docstore_after_persistence_failure(script_path):
+    tree = ast.parse(Path(script_path).read_text(encoding="utf-8"), filename=script_path)
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "atomic_reindex"
+    ]
+    assert calls, f"{script_path} must use the guarded atomic indexing workflow"
+    assert all(
+        any(keyword.arg == "on_rollback" for keyword in call.keywords)
+        for call in calls
+    ), f"{script_path} must restore docstore state before alias rollback"
+
+
+def test_indexing_fails_closed_when_regulatory_source_content_is_unverified(monkeypatch):
+    from scripts import index_corpus
+    monkeypatch.setattr(
+        "src.ingestion.integrity.verify_regulatory_document_integrity",
+        lambda: {
+            "all_valid": False,
+            "details": {"RBI_DL_2025": {
+                "hash_valid": True, "metadata_valid": True,
+                "source_authentic": True, "source_content_valid": False,
+                "errors": ["official content anchor mismatch"],
+            }},
+        },
+    )
+    with pytest.raises(RuntimeError, match="Refusing to index unverified regulatory sources"):
+        index_corpus.main()
 
 
 def test_atomic_reindex_promotion_failure_preserves_existing_alias_and_docstore(monkeypatch):
@@ -43,6 +190,7 @@ def test_atomic_reindex_promotion_failure_preserves_existing_alias_and_docstore(
     store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
     store.client = FakeClient()
     store._production_collection = "prod"
+    store._active_alias = "prod_active"
     store.collection_name = "prod_active"
     store._alias_target = lambda name: store.client.target
     store.init_collection = lambda **kwargs: None
@@ -53,3 +201,289 @@ def test_atomic_reindex_promotion_failure_preserves_existing_alias_and_docstore(
         store.atomic_reindex([{"child_id": "c1"}], on_success=lambda: docstore_writes.append(True))
     assert store.client.target == "prod_v1"
     assert docstore_writes == []
+
+
+def test_parent_docstore_callback_runs_only_after_verified_alias_promotion():
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class FakeClient:
+        def __init__(self):
+            self.target = "prod_v1"
+            self.events = []
+        def get_collection_aliases(self):
+            return type("Response", (), {"aliases": [type("Alias", (), {
+                "alias_name": "prod_active", "collection_name": self.target,
+            })()]})()
+        def collection_exists(self, name):
+            return name == "prod_v1"
+        def update_collection_aliases(self, change_aliases_operations):
+            self.events.append("promote")
+            for operation in change_aliases_operations:
+                if operation.__class__.__name__ == "DeleteAlias":
+                    self.target = None
+                elif operation.__class__.__name__ == "CreateAlias":
+                    self.target = operation.collection_name
+        def delete_collection(self, _name):
+            pass
+
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = FakeClient()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod_active"
+    store._alias_target = lambda name: store.client.target if name == "prod_active" else None
+    store.init_collection = lambda **_kwargs: store.client.events.append("create_staging")
+    store.index_child_chunks = lambda **_kwargs: store.client.events.append("index")
+    def count(name):
+        store.client.events.append("verify_staging" if name.startswith("prod_staging_") else "verify_alias")
+        return 1
+    store._count_points_exact = count
+
+    def persist_docstore():
+        assert store.client.target.startswith("prod_staging_")
+        assert store.client.events[-1] == "verify_alias"
+        store.client.events.append("persist_docstore")
+
+    assert store.atomic_reindex([{"child_id": "one"}], on_success=persist_docstore)
+    events = store.client.events
+    assert events.index("verify_staging") < events.index("promote")
+    assert events.index("verify_alias") < events.index("persist_docstore")
+    assert store.client.target.startswith("prod_staging_")
+
+
+def test_exact_count_failure_aborts_before_alias_promotion():
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class FakeClient:
+        def __init__(self):
+            self.target = "prod_v1"
+            self.deleted = []
+        def get_collection_aliases(self):
+            return type("Response", (), {"aliases": [type("Alias", (), {
+                "alias_name": "prod_active", "collection_name": self.target,
+            })()]})()
+        def collection_exists(self, name):
+            return name == "prod_v1" or name.startswith("prod_staging_")
+        def count(self, **_kwargs):
+            raise RuntimeError("count endpoint unavailable")
+        def update_collection_aliases(self, _change_aliases_operations=None,
+                                      change_aliases_operations=None):
+            raise AssertionError("exact count failure must precede alias promotion")
+        def delete_collection(self, name):
+            self.deleted.append(name)
+
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = FakeClient()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod_active"
+    store._alias_target = lambda name: store.client.target if name == "prod_active" else None
+    store.init_collection = lambda **_kwargs: None
+    store.index_child_chunks = lambda **_kwargs: None
+
+    with pytest.raises(RuntimeError, match="Could not verify exact Qdrant point count"):
+        store.atomic_reindex([{"child_id": "one"}])
+    assert store.client.target == "prod_v1"
+    assert any(name.startswith("prod_staging_") for name in store.client.deleted)
+
+
+def test_alias_change_during_staging_aborts_without_overwriting_concurrent_target():
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class FakeClient:
+        def __init__(self):
+            self.target = "prod_v1"
+        def get_collection_aliases(self):
+            return type("Response", (), {"aliases": [type("Alias", (), {
+                "alias_name": "prod_active", "collection_name": self.target,
+            })()]})()
+        def collection_exists(self, name):
+            return name in {"prod_v1", "prod_v2"}
+        def update_collection_aliases(self, _change_collection_aliases_operations=None,
+                                      change_aliases_operations=None):
+            # Promotion must not be attempted after the conflict is observed.
+            raise AssertionError("conflicting alias should abort before mutation")
+        def delete_collection(self, _name):
+            pass
+
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = FakeClient()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod_active"
+    store._alias_target = lambda name: store.client.target if name == "prod_active" else None
+    store.init_collection = lambda **_kwargs: None
+    def index(**_kwargs):
+        store.client.target = "prod_v2"
+    store.index_child_chunks = index
+    store._count_points_exact = lambda _name: 1
+
+    with pytest.raises(RuntimeError, match="changed during staging"):
+        store.atomic_reindex([{"child_id": "one"}])
+    assert store.client.target == "prod_v2"
+
+
+@pytest.mark.parametrize("failure_stage", ["index", "validate", "verify_promoted", "docstore"])
+def test_atomic_reindex_rolls_back_all_promotion_stages(monkeypatch, failure_stage):
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class Alias:
+        alias_name = "prod_active"
+        collection_name = "prod_v1"
+
+    class FakeClient:
+        def __init__(self):
+            self.target = "prod_v1"
+        def get_collection_aliases(self):
+            return type("Response", (), {"aliases": [type("A", (), {"alias_name": "prod_active", "collection_name": self.target})()]})()
+        def collection_exists(self, name):
+            return name == "prod_v1"
+        def update_collection_aliases(self, change_aliases_operations):
+            for operation in change_aliases_operations:
+                if operation.__class__.__name__ == "DeleteAlias":
+                    self.target = None
+                elif operation.__class__.__name__ == "CreateAlias":
+                    self.target = operation.collection_name
+        def delete_collection(self, name):
+            pass
+        def get_collections(self):
+            return type("Response", (), {"collections": []})()
+
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = FakeClient()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod_active"
+    store._alias_target = lambda name: store.client.target if name == "prod_active" else None
+    store.init_collection = lambda **kwargs: None
+    def index(**kwargs):
+        if failure_stage == "index":
+            raise RuntimeError("simulated indexing failure")
+    store.index_child_chunks = index
+    counts = {"alias": 0}
+    def count(name):
+        if failure_stage == "validate":
+            return 0
+        if name == "prod_active":
+            counts["alias"] += 1
+            if failure_stage == "verify_promoted" and counts["alias"] == 1:
+                return 0
+        return 1
+    store._count_points_exact = count
+    writes = []
+    compensations = []
+    def persist():
+        if failure_stage == "docstore":
+            writes.append("partial")
+            raise RuntimeError("simulated docstore persistence failure")
+        writes.append("saved")
+
+    def rollback_docstore():
+        writes.clear()
+        compensations.append("restored")
+
+    with pytest.raises(RuntimeError):
+        store.atomic_reindex(
+            [{"child_id": "one"}], on_success=persist,
+            on_rollback=rollback_docstore,
+        )
+    assert store.client.target == "prod_v1"
+    assert writes == []
+    assert compensations == (["restored"] if failure_stage == "docstore" else [])
+
+
+def test_atomic_reindex_compensation_failure_retains_promoted_collection(monkeypatch):
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class FakeClient:
+        def __init__(self):
+            self.target = "prod_v1"
+            self.deleted = []
+        def get_collection_aliases(self):
+            return type("Response", (), {"aliases": [type("Alias", (), {
+                "alias_name": "prod_active", "collection_name": self.target,
+            })()]})()
+        def collection_exists(self, name):
+            return name == "prod_v1"
+        def update_collection_aliases(self, change_aliases_operations):
+            for operation in change_aliases_operations:
+                if operation.__class__.__name__ == "DeleteAlias":
+                    self.target = None
+                elif operation.__class__.__name__ == "CreateAlias":
+                    self.target = operation.collection_name
+        def delete_collection(self, name):
+            self.deleted.append(name)
+        def get_collections(self):
+            return type("Response", (), {"collections": []})()
+
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = FakeClient()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod_active"
+    store._alias_target = lambda name: store.client.target if name == "prod_active" else None
+    store.init_collection = lambda **_kwargs: None
+    store.index_child_chunks = lambda **_kwargs: None
+    store._count_points_exact = lambda _name: 1
+
+    with pytest.raises(RuntimeError, match="compensation was unavailable or failed"):
+        store.atomic_reindex(
+            [{"child_id": "one"}],
+            on_success=lambda: (_ for _ in ()).throw(RuntimeError("partial write")),
+            on_rollback=lambda: (_ for _ in ()).throw(RuntimeError("restore failed")),
+        )
+    assert store.client.target.startswith("prod_staging_")
+    assert "prod_v1" not in store.client.deleted
+    assert store.client.target not in store.client.deleted
+
+
+def test_custom_target_reindex_does_not_touch_production_alias_or_other_staging(monkeypatch):
+    from src.retrieval.vector_store import RBIHybridVectorStore
+
+    class Alias:
+        def __init__(self, alias_name, collection_name):
+            self.alias_name = alias_name
+            self.collection_name = collection_name
+
+    class FakeClient:
+        def __init__(self):
+            self.aliases = {"prod_active": "prod_v1"}
+            self.deleted = []
+        def get_collection_aliases(self):
+            return type("Response", (), {"aliases": [Alias(k, v) for k, v in self.aliases.items()]})()
+        def collection_exists(self, name):
+            return name == "prod_v1"
+        def update_collection_aliases(self, change_aliases_operations):
+            for operation in change_aliases_operations:
+                if operation.__class__.__name__ == "DeleteAlias":
+                    self.aliases.pop(operation.alias_name, None)
+                elif operation.__class__.__name__ == "CreateAlias":
+                    self.aliases[operation.alias_name] = operation.collection_name
+        def delete_collection(self, name):
+            self.deleted.append(name)
+        def get_collections(self):
+            names = [
+                "test_staging_1_abandoned",
+                "test_staging_9999999999_recent",
+                "test_staging_concurrent",
+            ]
+            return type("Response", (), {"collections": [
+                type("Collection", (), {"name": name})() for name in names
+            ]})()
+
+    store = RBIHybridVectorStore.__new__(RBIHybridVectorStore)
+    store.client = FakeClient()
+    store._production_collection = "prod"
+    store._active_alias = "prod_active"
+    store.collection_name = "prod_active"
+    store._alias_target = lambda name: store.client.aliases.get(name)
+    store.init_collection = lambda **_kwargs: None
+    store.index_child_chunks = lambda **_kwargs: None
+    store._count_points_exact = lambda _name: 1
+
+    assert store.atomic_reindex([{"child_id": "one"}], target_collection="test")
+    assert store.client.aliases["prod_active"] == "prod_v1"
+    assert store.client.aliases["test_active"].startswith("test_staging_")
+    assert "test_staging_1_abandoned" in store.client.deleted
+    assert "test_staging_9999999999_recent" not in store.client.deleted
+    assert "test_staging_concurrent" not in store.client.deleted

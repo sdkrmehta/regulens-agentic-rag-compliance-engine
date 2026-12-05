@@ -16,6 +16,7 @@ from typing import Dict, Any, Optional
 
 import requests
 import streamlit as st
+from src.query_scope import resolve_historical_mode
 
 st.set_page_config(
     page_title="ReguLens - RBI Compliance & Contract Auditor",
@@ -87,6 +88,8 @@ st.sidebar.divider()
 if backend_connected:
     st.sidebar.success(f"🟢 **FastAPI Backend Connected** (`{FASTAPI_URL}`)")
     indexed_chunks = backend_metrics.get("indexed_chunks", 0)
+    if backend_metrics.get("indexed_chunks_available") is False:
+        indexed_chunks = "Unavailable"
     parent_clauses = backend_metrics.get("parent_clauses", 0)
     active_circulars = backend_metrics.get("active_circulars_count", 0)
     repealed_circulars = backend_metrics.get("repealed_circulars_count", 0)
@@ -100,18 +103,25 @@ else:
     if st.sidebar.button("🔄 Connect to FastAPI Backend"):
         st.rerun()
     in_res = get_inprocess_resources()
-    docstore = in_res.get("docstore", {})
+    from src.retrieval.vector_store import get_parent_docstore
+    # Re-read on each Streamlit rerun so a promoted corpus cannot leave the
+    # cached standalone dashboard showing the previous parent-docstore counts.
+    docstore = get_parent_docstore()
+    in_res["docstore"] = docstore
     vstore = in_res.get("vector_store")
     cache_obj = in_res.get("cache")
 
     try:
         if vstore and vstore.client:
-            col_info = vstore.client.get_collection(vstore.collection_name)
+            vstore.docstore = docstore
+            # The vector store resolves this alias to the currently promoted
+            # collection; physical staging names are not dashboard metrics.
+            col_info = vstore.client.get_collection(vstore.refresh_active_collection())
             indexed_chunks = col_info.points_count
         else:
-            indexed_chunks = len(docstore)
+            indexed_chunks = "Unavailable"
     except Exception:
-        indexed_chunks = len(docstore)
+        indexed_chunks = "Unavailable"
 
     parent_clauses = len(docstore)
     telemetry = cache_obj.get_telemetry() if cache_obj else {}
@@ -168,6 +178,13 @@ category_filter = st.sidebar.selectbox(
     index=0
 )
 cat_filter_val = None if category_filter == "All Master Directions" else category_filter
+entity_type_filter = st.sidebar.selectbox(
+    "Regulated Entity", options=["All entities", "Commercial Banks", "Non-Banking Financial Companies", "Payment System Operators", "Lending Service Providers"],
+)
+entity_type_filter_val = None if entity_type_filter == "All entities" else entity_type_filter
+use_effective_date = st.sidebar.checkbox("Apply point-in-time date filter", value=False)
+effective_date_value = st.sidebar.date_input("Evaluate regulation as of") if use_effective_date else None
+effective_date_filter = effective_date_value.isoformat() if effective_date_value else None
 
 historical_mode = st.sidebar.toggle("Historical Regulatory Mode", value=False, help="Include repealed 2022 guidelines for point-in-time comparison")
 
@@ -200,6 +217,7 @@ with tab1:
         if not query_input.strip():
             st.warning("Please enter a question.")
         else:
+            effective_historical_mode = resolve_historical_mode(query_input, historical_mode)
             start_t = time.time()
             final_resp = None
             cache_hit = False
@@ -212,7 +230,9 @@ with tab1:
                         payload = {
                             "question": query_input,
                             "category_filter": cat_filter_val,
-                            "historical_mode": historical_mode,
+                            "entity_type_filter": entity_type_filter_val,
+                            "effective_date": effective_date_filter,
+                            "historical_mode": effective_historical_mode,
                         }
                         resp = requests.post(f"{FASTAPI_URL}/api/v1/query", json=payload, timeout=60.0)
                         if resp.status_code == 200:
@@ -239,9 +259,9 @@ with tab1:
                             query_type="compliance_qa",
                             extracted_entities=[],
                             category_filter=cat_filter_val,
-                            entity_type=None,
-                            effective_date=None,
-                            historical_mode=historical_mode,
+                            entity_type=entity_type_filter_val,
+                            effective_date=effective_date_filter,
+                            historical_mode=effective_historical_mode,
                             corpus_version=corpus_version,
                         )
                         if cached_data:
@@ -257,7 +277,9 @@ with tab1:
                         final_state = agent.invoke({
                             "question": query_input,
                             "category_filter": cat_filter_val,
-                            "historical_query": historical_mode,
+                            "entity_type_filter": entity_type_filter_val,
+                            "effective_date": effective_date_filter,
+                            "historical_query": effective_historical_mode,
                             "retry_count": 0,
                             "search_query": query_input,
                         })
@@ -272,9 +294,9 @@ with tab1:
                                     extracted_entities=final_state.get("extracted_entities", []),
                                     response=resp_obj,
                                     category_filter=cat_filter_val,
-                                    entity_type=None,
-                                    effective_date=None,
-                                    historical_mode=historical_mode,
+                                    entity_type=entity_type_filter_val,
+                                    effective_date=effective_date_filter,
+                                    historical_mode=effective_historical_mode,
                                     corpus_version=corpus_version,
                                 )
 

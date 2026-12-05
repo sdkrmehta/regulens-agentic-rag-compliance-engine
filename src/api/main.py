@@ -28,6 +28,7 @@ from src.retrieval.semantic_cache import EntityScopedSemanticCache
 from src.agent.graph import compliance_agent
 from src.agent.auditor import audit_fintech_contract
 from src.ingestion.integrity import verify_regulatory_document_integrity
+from src.query_scope import parse_effective_date, resolve_historical_mode
 
 # Global state loaded at lifespan boot
 lifespan_state: Dict[str, Any] = {}
@@ -83,10 +84,15 @@ def health_check():
 def readiness_check():
     """Readiness check: validates docstore, vector store, regulatory integrity, and model weights."""
     client = lifespan_state.get("client") or get_qdrant_client()
-    docstore = lifespan_state.get("docstore") or get_parent_docstore()
+    docstore = get_parent_docstore()
 
     try:
-        col_info = client.get_collection(settings.QDRANT_COLLECTION)
+        active_collection = lifespan_state.get("vector_store")
+        collection_name = (
+            active_collection.refresh_active_collection()
+            if active_collection else settings.QDRANT_COLLECTION
+        )
+        col_info = client.get_collection(collection_name)
         points_count = col_info.points_count
     except Exception:
         points_count = 0
@@ -119,14 +125,21 @@ def list_regulatory_documents():
 def get_system_metrics():
     """Telemetry endpoint: return live cache hit ratio, vector collection size, and SLAs."""
     cache: EntityScopedSemanticCache = lifespan_state.get("cache") or EntityScopedSemanticCache()
-    docstore = lifespan_state.get("docstore") or get_parent_docstore()
+    docstore = get_parent_docstore()
     client = lifespan_state.get("client") or get_qdrant_client()
 
     try:
-        col_info = client.get_collection(settings.QDRANT_COLLECTION)
+        active_collection = lifespan_state.get("vector_store")
+        collection_name = (
+            active_collection.refresh_active_collection()
+            if active_collection else settings.QDRANT_COLLECTION
+        )
+        col_info = client.get_collection(collection_name)
         points_count = col_info.points_count
+        points_count_available = True
     except Exception:
         points_count = 0
+        points_count_available = False
 
     # Live circular counts from authoritative registry
     registry_path = Path("data/regulatory_registry.json")
@@ -144,6 +157,7 @@ def get_system_metrics():
 
     return {
         "indexed_chunks": points_count,
+        "indexed_chunks_available": points_count_available,
         "parent_clauses": len(docstore),
         "active_circulars_count": active_circulars,
         "repealed_circulars_count": repealed_circulars,
@@ -165,6 +179,12 @@ def ask_compliance_question(req: QueryRequest):
     question = req.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    try:
+        parsed_effective_date = parse_effective_date(req.effective_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    effective_date = parsed_effective_date.isoformat() if parsed_effective_date else None
+    effective_historical_mode = resolve_historical_mode(question, req.historical_mode)
 
     cache: EntityScopedSemanticCache = lifespan_state.get("cache") or EntityScopedSemanticCache()
 
@@ -175,8 +195,8 @@ def ask_compliance_question(req: QueryRequest):
         extracted_entities=[],
         category_filter=req.category_filter,
         entity_type=req.entity_type_filter,
-        effective_date=req.effective_date,
-        historical_mode=req.historical_mode,
+        effective_date=effective_date,
+        historical_mode=effective_historical_mode,
         corpus_version=getattr(settings, "CORPUS_VERSION", "3.0"),
     )
 
@@ -194,8 +214,8 @@ def ask_compliance_question(req: QueryRequest):
         "question": question,
         "category_filter": req.category_filter,
         "entity_type_filter": req.entity_type_filter,
-        "effective_date": req.effective_date,
-        "historical_query": req.historical_mode,
+        "effective_date": effective_date,
+        "historical_query": effective_historical_mode,
         "retry_count": 0,
         "search_query": question,
     }
@@ -215,8 +235,8 @@ def ask_compliance_question(req: QueryRequest):
         response=final_response,
         category_filter=req.category_filter,
         entity_type=req.entity_type_filter,
-        effective_date=req.effective_date,
-        historical_mode=req.historical_mode,
+        effective_date=effective_date,
+        historical_mode=effective_historical_mode,
         corpus_version=getattr(settings, "CORPUS_VERSION", "3.0"),
     )
 

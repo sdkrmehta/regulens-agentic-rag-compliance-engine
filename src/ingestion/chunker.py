@@ -146,6 +146,23 @@ class TwoTierChunker:
                 effective_date = None
         doc_version = meta_dict.get("version", "1.0")
 
+        # Markdown page comments are not proof that a page number came from an
+        # original RBI PDF. Only accept them when the canonical registry has an
+        # independently verified PDF provenance record and page-map artifact.
+        page_provenance_verified = False
+        try:
+            registry_path = Path("data/regulatory_registry.json")
+            if registry_path.exists():
+                registry_data = json.loads(registry_path.read_text(encoding="utf-8-sig"))
+                registry_doc = next(
+                    (d for d in registry_data.get("documents", []) if d.get("document_id") == doc_id),
+                    {},
+                )
+                from src.ingestion.integrity import verify_pdf_page_provenance
+                page_provenance_verified, _ = verify_pdf_page_provenance(registry_doc)
+        except (OSError, ValueError, TypeError):
+            page_provenance_verified = False
+
         # Split into structural sections by heading
         header_sections = self.header_splitter.split_text(markdown_text)
 
@@ -160,7 +177,7 @@ class TwoTierChunker:
 
             # Detect real page marker if present in markdown
             page_matches = PAGE_MARKER_REGEX.findall(content)
-            if page_matches:
+            if page_matches and page_provenance_verified:
                 current_page = int(page_matches[-1])
 
             # Extract header hierarchy breadcrumb

@@ -8,35 +8,26 @@ Compares Naive Baseline vs V3.0 Agentic Hybrid RAG using the official
     - context_precision     (MAP@K of retrieved chunks vs ground-truth)
     - context_recall        (Attributed coverage of ground-truth assertions)
 
-The genuine RAGAS framework requires an LLM for faithfulness and answer-relevancy
-evaluation and an embedding model for context metrics.  When GROQ_API_KEY is absent
-or the ragas library is not importable, the runner falls back gracefully to the
-embedding-based approximation so that CI remains green without API credentials.
+Genuine RAGAS evaluation requires the pinned RAGAS package, an evaluation LLM,
+and embeddings. Missing dependencies or credentials stop the run without emitting
+substitute scores.
 
 Metric routing:
     RAGAS available + LLM available  → genuine ragas.metrics evaluation
-    ragas available, no LLM          → ragas with embeddings-only metrics only
-    ragas not installed              → embedding approximation fallback (legacy)
+    missing dependency or LLM         → explicit error; no scores are written
 """
 
 import csv
 import json
 import logging
-import re
+import math
 import time
 from pathlib import Path
-from typing import List, Dict, Any, Optional
-import numpy as np
+from typing import List, Dict, Any
 
-from src.retrieval.vector_store import RBIHybridVectorStore, get_dense_model
-from src.agent.graph import compliance_agent
-from eval.baseline_rag import NaiveBaselineRAG
 from eval.ir_metrics import (
-    calculate_precision_at_k,
-    calculate_recall_at_k,
-    calculate_reciprocal_rank,
-    calculate_ndcg_at_k,
     calculate_ir_metrics_for_eval,
+    validate_ir_qrels,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +41,9 @@ _RAGAS_EVALUATE = None
 _RAGAS_METRICS = {}
 
 try:
+    from importlib.metadata import version as _package_version
+    if _package_version("ragas") != "0.2.15":
+        raise ImportError(f"Expected pinned ragas==0.2.15, found {_package_version('ragas')}")
     from ragas import evaluate as _ragas_evaluate
     from ragas.metrics import (
         faithfulness as _faithfulness_metric,
@@ -70,7 +64,7 @@ try:
     }
     logger.info("[RAGAS] Genuine RAGAS framework loaded successfully.")
 except ImportError as _e:
-    logger.warning(f"[RAGAS] Library not importable ({_e}). Falling back to embedding approximation.")
+    logger.warning(f"[RAGAS] Library not importable ({_e}). Evaluation cannot proceed.")
 
 # ---------------------------------------------------------------------------
 # LLM availability detection (for RAGAS LLM-dependent metrics)
@@ -81,38 +75,40 @@ _RAGAS_EMBEDDINGS = None
 def _init_ragas_llm_and_embeddings():
     """Attempt to initialise LangChain wrappers for RAGAS evaluation LLM and embeddings."""
     global _RAGAS_LLM, _RAGAS_EMBEDDINGS
-    if _RAGAS_LLM is not None:
-        return  # already initialised
-
     try:
         from src.config import settings
-        api_key = settings.GROQ_API_KEY.get_secret_value() if settings.GROQ_API_KEY else ""
-        if api_key and not api_key.startswith("gsk_your_groq"):
+        if _RAGAS_LLM is None:
+            api_key = settings.GROQ_API_KEY.get_secret_value() if settings.GROQ_API_KEY else ""
+            if not api_key or api_key.startswith("gsk_your_groq"):
+                raise RuntimeError("A valid GROQ_API_KEY is required for RAGAS LLM metrics.")
             from langchain_groq import ChatGroq
             from ragas.llms import LangchainLLMWrapper
             _RAGAS_LLM = LangchainLLMWrapper(
                 ChatGroq(model=settings.FAST_LLM_MODEL, temperature=0.0, api_key=api_key)
             )
 
-        # Use fastembed-backed sentence embedding for RAGAS embedding model
-        from ragas.embeddings import BaseRagasEmbeddings
-        from fastembed import TextEmbedding
+        # Adapt fastembed through LangChain's Embeddings interface and RAGAS's
+        # supported wrapper.  This supplies both sync and async embed methods.
+        if _RAGAS_EMBEDDINGS is None:
+            from langchain_core.embeddings import Embeddings
+            from ragas.embeddings import LangchainEmbeddingsWrapper
+            from fastembed import TextEmbedding
 
-        class _FastEmbedRagas(BaseRagasEmbeddings):
-            """Thin RAGAS embedding adapter around fastembed TextEmbedding."""
-            def __init__(self):
-                self._model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+            class _FastEmbedLangChain(Embeddings):
+                """LangChain embedding adapter around fastembed TextEmbedding."""
+                def __init__(self):
+                    self._model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
 
-            def embed_query(self, text: str) -> List[float]:
-                return list(self._model.embed([text]))[0].tolist()
+                def embed_query(self, text: str) -> List[float]:
+                    return list(self._model.embed([text]))[0].tolist()
 
-            def embed_documents(self, texts: List[str]) -> List[List[float]]:
-                return [v.tolist() for v in self._model.embed(texts)]
+                def embed_documents(self, texts: List[str]) -> List[List[float]]:
+                    return [v.tolist() for v in self._model.embed(texts)]
 
-        _RAGAS_EMBEDDINGS = _FastEmbedRagas()
+            _RAGAS_EMBEDDINGS = LangchainEmbeddingsWrapper(_FastEmbedLangChain())
         logger.info("[RAGAS] LLM and embedding wrappers initialised.")
     except Exception as e:
-        logger.warning(f"[RAGAS] LLM/embedding initialisation failed: {e}. Using embeddings-only metrics.")
+        raise RuntimeError(f"Could not initialize required RAGAS LLM/embedding adapters: {e}") from e
 
 
 def _run_genuine_ragas(
@@ -132,13 +128,19 @@ def _run_genuine_ragas(
     if not _RAGAS_AVAILABLE:
         raise RuntimeError("RAGAS is required for evaluation; install requirements.txt before running benchmarks.")
 
+    if not question.strip() or not ground_truth.strip() or not answer.strip():
+        raise ValueError("RAGAS evaluation requires a non-empty question, ground truth, and system answer.")
+    if any(not isinstance(context, str) for context in retrieved_contexts):
+        raise ValueError("RAGAS retrieved contexts must be strings.")
+    contexts = [context.strip() for context in retrieved_contexts if context.strip()]
+
     _init_ragas_llm_and_embeddings()
 
     try:
         sample = {
             "question": [question],
-            "answer": [answer if answer else "No response"],
-            "contexts": [retrieved_contexts if retrieved_contexts else [""]],
+            "answer": [answer],
+            "contexts": [contexts],
             "ground_truth": [ground_truth],
         }
         hf_dataset = _RAGAS_DATASET_CLS.from_dict(sample)
@@ -156,138 +158,29 @@ def _run_genuine_ragas(
         result = _RAGAS_EVALUATE(
             dataset=hf_dataset,
             metrics=active_metrics,
+            raise_exceptions=True,
+            show_progress=False,
             **eval_kwargs,
         )
 
         result_dict = result.to_pandas().iloc[0].to_dict()
 
-        return {
-            "faithfulness": float(result_dict.get("faithfulness", 0.0) or 0.0),
-            "answer_relevancy": float(result_dict.get("answer_relevancy", 0.0) or 0.0),
-            "context_precision": float(result_dict.get("context_precision", 0.0) or 0.0),
-            "context_recall": float(result_dict.get("context_recall", 0.0) or 0.0),
-        }
+        required = ("faithfulness", "answer_relevancy", "context_precision", "context_recall")
+        scores = {}
+        for name in required:
+            raw_score = result_dict.get(name)
+            if raw_score is None:
+                raise ValueError(f"RAGAS result omitted required metric {name!r}")
+            score = float(raw_score)
+            if not math.isfinite(score):
+                raise ValueError(f"RAGAS returned a non-finite score for {name!r}: {raw_score!r}")
+            if not 0.0 <= score <= 1.0:
+                raise ValueError(f"RAGAS returned an out-of-range score for {name!r}: {raw_score!r}")
+            scores[name] = score
+        return scores
 
     except Exception as e:
         raise RuntimeError(f"Genuine RAGAS evaluation failed: {e}") from e
-
-
-# ---------------------------------------------------------------------------
-# Embedding-approximation fallback (retained for offline / no-LLM CI runs)
-# ---------------------------------------------------------------------------
-
-def _cosine_similarity(v1: List[float], v2: List[float]) -> float:
-    """Compute cosine similarity between two dense embedding vectors."""
-    a = np.array(v1, dtype=np.float32)
-    b = np.array(v2, dtype=np.float32)
-    norm_a = np.linalg.norm(a)
-    norm_b = np.linalg.norm(b)
-    if norm_a == 0 or norm_b == 0:
-        return 0.0
-    return float(np.dot(a, b) / (norm_a * norm_b))
-
-
-def _split_into_claims(text: str) -> List[str]:
-    """Decompose text into atomic claim statements for factual consistency checks."""
-    if not text:
-        return []
-    raw_sentences = re.split(r"(?<=[.!?;\n])\s+", text.strip())
-    claims = []
-    for s in raw_sentences:
-        clean = re.sub(r"\s+", " ", s).strip()
-        if len(clean.split()) >= 4 and not clean.startswith(("#", "-", "*", "==")):
-            claims.append(clean)
-    return claims or [text.strip()]
-
-
-def _embedding_approximation(
-    question: str,
-    retrieved_contexts: List[str],
-    ground_truth: str,
-    answer: str,
-) -> Dict[str, float]:
-    """
-    Embedding-based RAGAS metric approximation used when genuine RAGAS or its LLM
-    is unavailable.  Identical mathematical formulation to genuine RAGAS but uses
-    cosine similarity thresholds instead of NLI inference.
-    """
-    dense_model = get_dense_model()
-
-    q_vec = list(dense_model.embed([question]))[0].tolist()
-    gt_vec = list(dense_model.embed([ground_truth]))[0].tolist()
-    ans_vec = list(dense_model.embed([answer]))[0].tolist() if answer else [0.0] * len(q_vec)
-
-    ctx_vectors = []
-    if retrieved_contexts:
-        ctx_vectors = [v.tolist() for v in dense_model.embed(retrieved_contexts)]
-
-    # --- Faithfulness ---
-    ans_claims = _split_into_claims(answer)
-    if not ans_claims or not retrieved_contexts:
-        faithfulness = 0.0 if not answer else 1.0
-    else:
-        claim_vectors = [v.tolist() for v in dense_model.embed(ans_claims)]
-        all_context_text = " ".join(retrieved_contexts).lower()
-        supported = sum(
-            1 for i, c_vec in enumerate(claim_vectors)
-            if ans_claims[i].lower() in all_context_text
-            or (ctx_vectors and max(_cosine_similarity(c_vec, cv) for cv in ctx_vectors) >= 0.78)
-        )
-        faithfulness = supported / max(len(ans_claims), 1)
-
-    # --- Context Recall ---
-    gt_assertions = _split_into_claims(ground_truth)
-    if not gt_assertions or not retrieved_contexts:
-        context_recall = 0.0
-    else:
-        gt_vectors = [v.tolist() for v in dense_model.embed(gt_assertions)]
-        all_context_text = " ".join(retrieved_contexts).lower()
-        attributed = sum(
-            1 for j, g_vec in enumerate(gt_vectors)
-            if gt_assertions[j].lower() in all_context_text
-            or (ctx_vectors and max(_cosine_similarity(g_vec, cv) for cv in ctx_vectors) >= 0.78)
-        )
-        context_recall = attributed / max(len(gt_assertions), 1)
-
-    # --- Context Precision (MAP@K) ---
-    if not retrieved_contexts or not ctx_vectors:
-        context_precision = 0.0
-    else:
-        k_relevance = [
-            1 if (_cosine_similarity(cv, gt_vec) >= 0.72 or _cosine_similarity(cv, q_vec) >= 0.74) else 0
-            for cv in ctx_vectors
-        ]
-        total_relevant = sum(k_relevance)
-        if total_relevant == 0:
-            context_precision = 0.0
-        else:
-            cumulative = 0.0
-            running_rel = 0
-            for k_idx, rel in enumerate(k_relevance, start=1):
-                if rel == 1:
-                    running_rel += 1
-                    cumulative += running_rel / k_idx
-            context_precision = cumulative / total_relevant
-
-    # --- Answer Relevancy ---
-    if not answer or answer.strip() == "No response":
-        answer_relevancy = 0.0
-    else:
-        raw_relevancy = _cosine_similarity(q_vec, ans_vec)
-        lower_ans = answer.lower()
-        penalty = 1.0
-        if any(ev in lower_ans for ev in ["i cannot find", "unverified", "no regulatory provision", "insufficient evidence"]):
-            penalty = 0.5
-        if len(answer.split()) < 6:
-            penalty = 0.4
-        answer_relevancy = max(0.0, min(1.0, raw_relevancy * penalty))
-
-    return {
-        "context_precision": min(1.0, round(float(context_precision), 4)),
-        "context_recall": min(1.0, round(float(context_recall), 4)),
-        "faithfulness": min(1.0, round(float(faithfulness), 4)),
-        "answer_relevancy": min(1.0, round(float(answer_relevancy), 4)),
-    }
 
 
 def calculate_genuine_ragas_metrics(
@@ -297,27 +190,12 @@ def calculate_genuine_ragas_metrics(
     answer: str,
 ) -> Dict[str, float]:
     """
-    Public entrypoint — routes to genuine RAGAS when available, falls back
-    to the embedding approximation otherwise.
+    Public entrypoint for genuine RAGAS metrics only.
 
     Returns dict with keys: context_precision, context_recall,
     faithfulness, answer_relevancy  (all in [0.0, 1.0]).
     """
     return _run_genuine_ragas(question, retrieved_contexts, ground_truth, answer)
-
-
-def calculate_token_overlap_metrics(
-    retrieved_contexts: List[str],
-    ground_truth: str,
-    answer: str,
-) -> Dict[str, float]:
-    """Backward compatibility alias — delegates to genuine RAGAS evaluation."""
-    return calculate_genuine_ragas_metrics(
-        question=ground_truth,
-        retrieved_contexts=retrieved_contexts,
-        ground_truth=ground_truth,
-        answer=answer,
-    )
 
 
 def run_benchmark(
@@ -326,11 +204,33 @@ def run_benchmark(
     sample_size: int = 25,
     cooldown_seconds: float = 0.5,
 ):
-    ragas_mode = "genuine RAGAS framework" if _RAGAS_AVAILABLE else "embedding approximation fallback"
+    if not _RAGAS_AVAILABLE:
+        raise RuntimeError("Pinned RAGAS dependency is unavailable; benchmark aborted without generating scores.")
+    # Keep importing metric helpers independent from the complete serving stack;
+    # only the benchmark execution needs retrieval, graph, and baseline modules.
+    from src.retrieval.vector_store import RBIHybridVectorStore
+    from src.agent.graph import compliance_agent
+    from eval.baseline_rag import NaiveBaselineRAG
+
+    ragas_mode = "RAGAS 0.2.15"
     print(f"[RAGAS] Evaluation mode: {ragas_mode}")
     print(f"Loading golden dataset from {golden_dataset_path}...")
-    with open(golden_dataset_path, "r", encoding="utf-8") as f:
-        dataset = json.load(f)[:sample_size]
+    qrels_path = str(Path(golden_dataset_path).with_name("ir_qrels.json"))
+    with open(qrels_path, "r", encoding="utf-8-sig") as f:
+        qrels = json.load(f)
+    with open(golden_dataset_path, "r", encoding="utf-8-sig") as f:
+        golden_dataset = json.load(f)
+        dataset = golden_dataset[:sample_size]
+    if not dataset:
+        raise ValueError("Golden evaluation dataset is empty; benchmark cannot produce a meaningful report.")
+    with open("data/regulatory_registry.json", "r", encoding="utf-8-sig") as f:
+        registry = json.load(f)
+    known_document_ids = {
+        str(document["document_id"])
+        for document in registry.get("documents", [])
+        if document.get("document_id")
+    }
+    validate_ir_qrels(golden_dataset, qrels, known_document_ids)
 
     # Initialize systems
     print("Initializing Naive Baseline RAG...")
@@ -352,6 +252,9 @@ def run_benchmark(
         tier = item.get("tier", "General")
         exp_circ = item.get("expected_circular")
         exp_clause = item.get("expected_clause")
+        expected_qrels = qrels.get(q_id)
+        if expected_qrels is None:
+            raise ValueError(f"Missing independent IR qrels for {q_id}")
 
         print(f"[{i}/{len(dataset)}] Evaluating {q_id} ({tier}): {q_text[:60]}...")
 
@@ -364,9 +267,8 @@ def run_benchmark(
             answer=b_res["answer"],
         )
         b_ir_metrics = calculate_ir_metrics_for_eval(
-            retrieved_documents=[{"text": c} for c in b_res["retrieved_contexts"]],
-            expected_circular=exp_circ,
-            expected_clause=exp_clause,
+            retrieved_documents=b_res["retrieved_documents"],
+            expected_doc_ids=expected_qrels,
             k=4,
         )
 
@@ -377,7 +279,9 @@ def run_benchmark(
         # Invoke agent for synthesis
         agent_out = compliance_agent.invoke({"question": q_text, "retry_count": 0})
         agent_resp = agent_out.get("final_response")
-        agent_answer = agent_resp.answer if agent_resp else "No response"
+        if agent_resp is None or not agent_resp.answer.strip():
+            raise RuntimeError(f"Agentic system returned no answer for {q_id}; benchmark aborted without scores.")
+        agent_answer = agent_resp.answer
 
         a_metrics = calculate_genuine_ragas_metrics(
             question=q_text,
@@ -387,8 +291,7 @@ def run_benchmark(
         )
         a_ir_metrics = calculate_ir_metrics_for_eval(
             retrieved_documents=hybrid_parents,
-            expected_circular=exp_circ,
-            expected_clause=exp_clause,
+            expected_doc_ids=expected_qrels,
             k=4,
         )
 
@@ -455,8 +358,31 @@ def run_benchmark(
     a_avg_ir_p = round(agentic_totals["ir_p"] / n, 4)
     a_avg_ir_r = round(agentic_totals["ir_r"] / n, 4)
 
+    # Keep aggregate IR and RAGAS values in the machine-readable report too.
+    records.append({
+        "question_id": "__MEAN__",
+        "tier": "aggregate",
+        "question": f"Arithmetic mean across {n} evaluated questions",
+        "baseline_precision": b_avg_p,
+        "agentic_precision": a_avg_p,
+        "baseline_recall": b_avg_r,
+        "agentic_recall": a_avg_r,
+        "baseline_faithfulness": b_avg_f,
+        "agentic_faithfulness": a_avg_f,
+        "baseline_relevancy": b_avg_rel,
+        "agentic_relevancy": a_avg_rel,
+        "baseline_mrr": b_avg_mrr,
+        "agentic_mrr": a_avg_mrr,
+        "baseline_precision_at_4": b_avg_ir_p,
+        "agentic_precision_at_4": a_avg_ir_p,
+        "baseline_recall_at_4": b_avg_ir_r,
+        "agentic_recall_at_4": a_avg_ir_r,
+        "baseline_ndcg_at_4": b_avg_ndcg,
+        "agentic_ndcg_at_4": a_avg_ndcg,
+    })
+
     print("\n" + "=" * 75)
-    print(f"{'GENUINE RAGAS' if _RAGAS_AVAILABLE else 'EMBEDDING APPROX'} & IR BENCHMARK RESULTS (Naive Baseline vs Agentic V3.0)")
+    print("GENUINE RAGAS & IR BENCHMARK RESULTS (Naive Baseline vs Agentic V3.0)")
     print(f"Evaluation mode: {ragas_mode}")
     print("=" * 75)
     print(f"Metric             | Naive Baseline | Agentic Hybrid V3.0 | Delta")
@@ -489,7 +415,7 @@ def run_benchmark(
         writer.writeheader()
         writer.writerows(records)
 
-    print(f"[SUCCESS] Exported {'genuine RAGAS' if _RAGAS_AVAILABLE else 'embedding-approximation'} and IR ablation metrics to {out_path}")
+    print(f"[SUCCESS] Exported genuine RAGAS and IR metrics to {out_path}")
     return {
         "ragas_mode": ragas_mode,
         "baseline_precision": b_avg_p,

@@ -69,6 +69,26 @@ def main(target_collection: str = None, recreate: bool = False):
     print("ReguLens Corpus Ingestion & Idempotent Indexing Pipeline")
     print("=" * 80)
 
+    # Never promote a corpus whose processed sources merely match self-recorded
+    # hashes. Each registered source must also match reviewed anchors on RBI's
+    # current official publication page. This is intentionally fail-closed.
+    from src.ingestion.integrity import verify_regulatory_document_integrity
+    integrity = verify_regulatory_document_integrity()
+    if not integrity.get("all_valid"):
+        failures = [
+            f"{doc_id}: {'; '.join(details.get('errors', []))}"
+            for doc_id, details in integrity.get("details", {}).items()
+            if not (
+                details.get("hash_valid")
+                and details.get("metadata_valid")
+                and details.get("source_authentic")
+                and details.get("source_content_valid")
+            )
+        ]
+        raise RuntimeError(
+            "Refusing to index unverified regulatory sources. " + " | ".join(failures)
+        )
+
     chunker = TwoTierChunker(
         parent_token_limit=1500,
         child_token_size=256,
@@ -104,16 +124,43 @@ def main(target_collection: str = None, recreate: bool = False):
     # from Qdrant when indexing fails partway through.
     vector_store = RBIHybridVectorStore(docstore_path="data/parent_docstore.json")
     col = target_collection or vector_store.collection_name
+    from pathlib import Path
+    docstore_path = Path("data/parent_docstore.json")
+    previous_docstore = docstore_path.read_bytes() if docstore_path.exists() else None
+
     def _persist_docstore():
         chunker.save_parent_docstore(all_parents, "data/parent_docstore.json")
         import src.retrieval.vector_store as _vs
         _vs._PARENT_DOCSTORE = None
+        _vs._PARENT_DOCSTORE_PATH = None
+        _vs._PARENT_DOCSTORE_MTIME_NS = None
+
+    def _restore_docstore():
+        import os
+        import src.retrieval.vector_store as _vs
+        try:
+            if previous_docstore is None:
+                docstore_path.unlink(missing_ok=True)
+            else:
+                restore_path = docstore_path.with_name(docstore_path.name + ".rollback.tmp")
+                with open(restore_path, "wb") as restored:
+                    restored.write(previous_docstore)
+                    restored.flush()
+                    os.fsync(restored.fileno())
+                os.replace(restore_path, docstore_path)
+        finally:
+            # Even if disk compensation itself fails, never serve a stale cached
+            # parent mapping as if it matched the active Qdrant alias.
+            _vs._PARENT_DOCSTORE = None
+            _vs._PARENT_DOCSTORE_PATH = None
+            _vs._PARENT_DOCSTORE_MTIME_NS = None
 
     vector_store.atomic_reindex(
         all_children,
         batch_size=64,
         target_collection=col,
         on_success=_persist_docstore,
+        on_rollback=_restore_docstore,
     )
 
     # Verification report

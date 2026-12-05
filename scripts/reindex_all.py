@@ -49,15 +49,41 @@ print(f"Total: {len(all_parents)} parents, {len(all_children)} children.")
 # Safe, atomic re-index into Qdrant.
 # The parent docstore is written to disk ONLY inside on_success, which fires
 # after the staging collection is verified and promoted to production.
-# This guarantees the disk file and Qdrant are always in sync — if Qdrant
-# indexing fails, the old parent_docstore.json is left untouched.
+# If persistence fails after promotion, restore the previous docstore before
+# allowing the vector store to roll the active alias back.
 store = RBIHybridVectorStore(docstore_path="data/parent_docstore.json")
+docstore_path = Path("data/parent_docstore.json")
+previous_docstore = docstore_path.read_bytes() if docstore_path.exists() else None
 
 def _persist_docstore():
-    chunker.save_parent_docstore(all_parents, "data/parent_docstore.json")
-    # Invalidate the in-process singleton so the next read picks up the new file.
+    chunker.save_parent_docstore(all_parents, str(docstore_path))
     import src.retrieval.vector_store as _vs
     _vs._PARENT_DOCSTORE = None
+    _vs._PARENT_DOCSTORE_PATH = None
+    _vs._PARENT_DOCSTORE_MTIME_NS = None
 
-store.atomic_reindex(all_children, batch_size=64, on_success=_persist_docstore)
+def _restore_docstore():
+    import os
+    import src.retrieval.vector_store as _vs
+    try:
+        if previous_docstore is None:
+            docstore_path.unlink(missing_ok=True)
+        else:
+            restore_path = docstore_path.with_name(docstore_path.name + ".rollback.tmp")
+            with open(restore_path, "wb") as restored:
+                restored.write(previous_docstore)
+                restored.flush()
+                os.fsync(restored.fileno())
+            os.replace(restore_path, docstore_path)
+    finally:
+        _vs._PARENT_DOCSTORE = None
+        _vs._PARENT_DOCSTORE_PATH = None
+        _vs._PARENT_DOCSTORE_MTIME_NS = None
+
+store.atomic_reindex(
+    all_children,
+    batch_size=64,
+    on_success=_persist_docstore,
+    on_rollback=_restore_docstore,
+)
 print("Safe atomic re-indexing complete!")

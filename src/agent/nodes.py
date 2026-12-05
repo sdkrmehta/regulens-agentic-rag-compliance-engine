@@ -16,6 +16,7 @@ from src.schemas import (
     CitationItem,
 )
 from src.agent.state import AgentState
+from src.query_scope import resolve_cache_query_type, resolve_historical_mode
 from src.agent.prompts import (
     BANKING_GLOSSARY,
     ROUTER_SYSTEM_PROMPT,
@@ -76,9 +77,7 @@ def router_node(state: AgentState) -> Dict[str, Any]:
     q_lower = question.lower()
     # The request-level toggle is explicit intent and must survive routing, even
     # when the question itself contains no historical wording.
-    is_historical = bool(state.get("historical_query", False)) or any(
-        k in q_lower for k in ["2022 guidelines", "old guidelines", "repealed", "historical", "prior to 2025", "earlier circular"]
-    )
+    is_historical = resolve_historical_mode(question, state.get("historical_query", False))
 
     if llm:
         structured_llm = llm.with_structured_output(RouterOutput)
@@ -100,23 +99,22 @@ def router_node(state: AgentState) -> Dict[str, Any]:
             print(f"[WARNING] Router LLM call failed: {e}. Using deterministic fallback.")
 
     # Rule-based fallback router
-    out_of_scope_keywords = ["weather", "cricket", "movie", "recipe", "stock market tips", "personal tax advice"]
-    if any(k in q_lower for k in out_of_scope_keywords):
+    cache_query_type = resolve_cache_query_type(question)
+    if cache_query_type == "out_of_scope":
         return {
             "query_type": "out_of_scope",
             "extracted_entities": [],
             "search_query": question,
-            "historical_query": False,
+            "historical_query": is_historical,
             "retry_count": state.get("retry_count", 0),
         }
 
-    audit_keywords = ["borrower agrees", "cooling-off period subject to", "loan agreement", "hereby consents", "foreclosure fee"]
-    if any(k in q_lower for k in audit_keywords) and len(question.split()) > 15:
+    if cache_query_type == "contract_audit":
         return {
             "query_type": "contract_audit",
             "extracted_entities": ["Contract Clause"],
             "search_query": question,
-            "historical_query": False,
+            "historical_query": is_historical,
             "retry_count": state.get("retry_count", 0),
         }
 

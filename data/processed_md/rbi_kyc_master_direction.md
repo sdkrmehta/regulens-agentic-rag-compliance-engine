@@ -1,4 +1,4 @@
-<!-- DOCUMENT_METADATA: {"document_id": "RBI_KYC_2016", "title": "Master Direction - Know Your Customer (KYC) Direction, 2016", "circular_number": "RBI/DBR/2015-16/18", "date": "2016-02-25", "status": "ACTIVE", "amended_date": "2024-01-04"} -->
+<!-- DOCUMENT_METADATA: {"document_id": "RBI_KYC_2016", "title": "Master Direction - Know Your Customer (KYC) Direction, 2016", "circular_number": "RBI/DBR/2015-16/18", "date": "2016-02-25", "status": "ACTIVE", "amended_date": "2025-08-14"} -->
 
 <!-- PAGE_NUMBER: 1 -->
 

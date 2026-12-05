@@ -1,78 +1,57 @@
-"""Version-Controlled Regulatory Obligation Registry and Statutory Rule Engine.
+"""Version-controlled regulatory obligations and deterministic clause validation.
 
-Loads structured compliance obligations from data/regulatory_obligations.json and performs
-deterministic, regex-hardened validation of percentages, timelines, and statutory prohibitions.
-
-Negation Handling
------------------
-Penalty / prohibition checks always test for active assertions.  Phrases like
-"without any penalty", "no foreclosure fee", "exempt from foreclosure charge"
-are explicitly excluded so that correctly-drafted clauses are not falsely flagged.
-
-Cooling-Off Period Rules (RBI (Digital Lending) Directions, 2025 — Clause 8.2)
--------------------------------------------------------------------------------
-  - Loan tenor ≥ 7 days  → minimum cooling-off = 3 calendar days
-  - Loan tenor < 7 days  → minimum cooling-off = 1 calendar day
-  - If tenor is unspecified, the conservative 3-day minimum applies.
-  - Penalty percentage figures in the clause are only flagged when accompanied
-    by an active penalty keyword (not negated).
-
-Percentage Interpretation
---------------------------
-The DLG cap (OBL_DL_006) applies to the DLG/FLDG portfolio percentage only.
-Foreclosure fee percentages (OBL_DL_003) are only flagged when a live penalty
-keyword is present in the clause text without an immediately preceding negation.
+The 2025 RBI Digital Lending Directions set a minimum one-day cooling-off
+period for every tenor (Direction 10), permit a reasonable one-time fee only
+when disclosed upfront, and cap DLG at 5% of total amount disbursed out of the
+identified loan portfolio (Direction 23).
 """
-
 import json
 import logging
 import re
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 # Single regex to extract decimal/integer percentages and variations of %, percent, per cent
-PERCENTAGE_REGEX = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(?:%|percent|per\s+cent\b)")
+_NUMBER_TOKEN = r"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|half)"
+_WORD_NUMBERS = {"zero": 0.0, "one": 1.0, "two": 2.0, "three": 3.0, "four": 4.0, "five": 5.0, "six": 6.0, "seven": 7.0, "eight": 8.0, "nine": 9.0, "ten": 10.0, "half": 0.5}
+
+
+def _number_value(value: str) -> float:
+    normalized = value.strip().lower()
+    if normalized in _WORD_NUMBERS:
+        return _WORD_NUMBERS[normalized]
+    if re.fullmatch(r"\d+(?:\.\d+)?", normalized):
+        return float(normalized)
+    return 0.0
+
+
+PERCENTAGE_REGEX = re.compile(rf"(?i)({_NUMBER_TOKEN})\s*(?:%|percent|per\s+cent\b)")
 
 # Regex for days and hours
 DAYS_REGEX = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(?:calendar\s+)?(?:day|days)\b")
 HOURS_REGEX = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*[- ]?\s*(?:hour|hours)\b")
 
-# Negation pattern: catches "without", "no", "not", "exempt", "waived", "free"
-# immediately before penalty/fee/charge language (within ~40 chars)
-_NEGATION_PREFIX_RE = re.compile(
-    r"(?i)\b(?:without|no|not|exempt(?:ed)?|waived?|free\s+of|zero)\b.{0,40}?"
-    r"(?:penalt|foreclosure\s*fee|exit\s*charge|prepayment\s*penalt|foreclosure\s*charge)"
-)
-
-# Active (non-negated) penalty assertion: penalty/foreclosure keyword that is NOT preceded by negation
-_ACTIVE_PENALTY_WORD_RE = re.compile(
-    r"(?i)(?<!\bwithout\s)(?<!\bno\s)(?<!\bnot\s)"
-    r"\b(?:foreclosure\s*(?:fee|penalt)|prepayment\s*penalt|exit\s*charge|penalty\s*fee|pre-payment\s*penalt)\b"
-)
-
-# Tenor detection — broad: "tenor of 5 days", "5-day loan", "loan of 5 days", "5 day tenor"
-_TENOR_REGEX = re.compile(
-    r"(?i)"
-    r"(?:"
-    r"tenor\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:calendar\s+)?days?"  # "tenor of 5 days"
-    r"|(\d+(?:\.\d+)?)\s*[-\s]?day\s*(?:loan|tenor|period|credit)"  # "5-day loan"
-    r"|loan\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:calendar\s+)?days?"  # "loan of 5 days"
-    r"|(\d+(?:\.\d+)?)\s*(?:calendar\s+)?days?\s*tenor"  # "5 days tenor"
-    r")"
-)
-
-# Cooling-off duration extraction — multiple patterns in priority order
-_COOLING_DAY_PATTERNS = [
-    # "1-day cooling-off", "one-day cooling off"
-    re.compile(r"(?i)(\d+(?:\.\d+)?)\s*[-\s]?(?:calendar\s+)?day[s]?\s*(?:cooling(?:-off)?|look-?up)"),
-    # "cooling-off period of 1 day", "cooling off window of 3 calendar days"
-    re.compile(r"(?i)cooling(?:-off)?\s*(?:look-?up\s*)?(?:period|window)?\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:calendar\s+)?days?"),
-    # "look-up period of 1 day"
-    re.compile(r"(?i)look-?up\s*(?:period\s*)?(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:calendar\s+)?days?"),
-]
-
+def _has_unnegated_penalty(text: str, obligation: Dict[str, Any]) -> bool:
+    """Match obligation-defined penalty terms and local negation patterns."""
+    terms = obligation.get("penalty_term_patterns", [])
+    prefix_negations = obligation.get("penalty_negation_prefix_patterns", [])
+    suffix_negations = obligation.get("penalty_negation_suffix_patterns", [])
+    if not terms or not prefix_negations or not suffix_negations:
+        raise ValueError(f"{obligation.get('obligation_id', 'Penalty obligation')} must define penalty and negation patterns")
+    phrase_re = re.compile("(?:" + "|".join(terms) + ")", re.I)
+    prefix_re = re.compile("(?:" + "|".join(prefix_negations) + ")", re.I)
+    suffix_re = re.compile("(?:" + "|".join(suffix_negations) + ")", re.I)
+    for match in phrase_re.finditer(text):
+        sentence_start = max((text.rfind(mark, 0, match.start()) for mark in ".;!?"), default=-1) + 1
+        preceding = text[sentence_start:match.start()].strip()
+        sentence_end = min((p for p in (text.find(mark, match.end()) for mark in ".;!?") if p >= 0), default=len(text))
+        following = text[match.end():sentence_end]
+        if not prefix_re.search(preceding[-100:]) and not suffix_re.search(following):
+            return True
+    return False
 
 def extract_percentages(text: str) -> List[float]:
     """
@@ -82,7 +61,7 @@ def extract_percentages(text: str) -> List[float]:
     if not text:
         return []
     matches = PERCENTAGE_REGEX.findall(text)
-    return [float(m) for m in matches]
+    return [_number_value(m) for m in matches]
 
 
 def extract_durations(text: str) -> Dict[str, List[float]]:
@@ -106,19 +85,26 @@ class RegulatoryObligationRegistry:
         self._load_registry()
 
     def _load_registry(self):
-        """Load JSON obligations or fallback to safe built-in defaults."""
-        if self.registry_path.exists():
-            try:
-                with open(self.registry_path, "r", encoding="utf-8") as f:
-                    self.data = json.load(f)
-                    self.obligations = self.data.get("obligations", [])
-                logger.info(f"Loaded {len(self.obligations)} obligations from {self.registry_path}")
-                return
-            except Exception as e:
-                logger.error(f"Failed to read obligation registry at {self.registry_path}: {e}")
-
-        # Fallback minimal built-ins
-        self.obligations = []
+        """Load and validate the version-controlled registry; never silently disable rules."""
+        path = self.registry_path
+        if not path.is_absolute():
+            path = Path(__file__).resolve().parents[2] / path
+        with open(path, "r", encoding="utf-8") as f:
+            self.data = json.load(f)
+        obligations = self.data.get("obligations")
+        if not isinstance(obligations, list) or not obligations:
+            raise ValueError(f"Regulatory obligation registry has no obligations: {path}")
+        identifiers = [item.get("obligation_id") for item in obligations]
+        if any(not identifier for identifier in identifiers) or len(set(identifiers)) != len(identifiers):
+            raise ValueError(f"Regulatory obligation IDs must be present and unique: {path}")
+        required = {"category", "title", "rule_type", "circular_name", "clause", "statutory_rule", "remediation_advice"}
+        for obligation in obligations:
+            missing = required.difference(obligation)
+            if missing:
+                raise ValueError(f"{obligation.get('obligation_id')} missing registry fields: {sorted(missing)}")
+        self.registry_path = path
+        self.obligations = obligations
+        logger.info("Loaded %d obligations from %s", len(self.obligations), path)
 
     def get_all_obligations(self) -> List[Dict[str, Any]]:
         return self.obligations
@@ -129,7 +115,7 @@ class RegulatoryObligationRegistry:
                 return obl
         return None
 
-    def evaluate_clause(self, clause_text: str) -> Optional[Dict[str, Any]]:
+    def evaluate_clause(self, clause_text: str, as_of_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """
         Evaluate a clause against the registry.
         Returns a dict of evaluation details if a statutory rule or violation is matched, else None.
@@ -137,6 +123,26 @@ class RegulatoryObligationRegistry:
         Negation handling: penalty/prohibition keywords preceded by negating phrases
         ("without", "no", "not", "exempt", "waived", "free of") are NOT treated as violations.
         """
+        # A contract may state a compliant restriction and then contradict it
+        # later in the same paragraph ("shall not access contacts, but may
+        # access call logs"). Evaluate contrast-separated segments separately
+        # so a compliance phrase cannot mask a different prohibited action.
+        segments = [part.strip() for part in re.split(
+            r"(?:[;\n]+|\bbut\b|\bhowever\b|\bnevertheless\b|\bwhereas\b|\balthough\b|"
+            r"\band(?=\s+(?:the\s+)?(?:DLA|RE|app|provider)?\s*(?:may|can|could|will|shall|must)\s+"
+            r"(?:access|collect|scrape|read|use|store|retain|route|charge|levy|apply)\b))",
+            clause_text,
+            flags=re.I,
+        ) if part.strip()]
+        if len(segments) > 1:
+            for segment in segments:
+                result = self._evaluate_clause_segment(segment, as_of_date=as_of_date)
+                if result:
+                    return result
+            return None
+        return self._evaluate_clause_segment(clause_text, as_of_date=as_of_date)
+
+    def _evaluate_clause_segment(self, clause_text: str, as_of_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
         text_lower = clause_text.lower()
 
         for obl in self.obligations:
@@ -155,18 +161,26 @@ class RegulatoryObligationRegistry:
             # -------------------------------------------------------------
             # 1. Prohibitions (e.g. Contacts scraping, Pool accounts, Biometrics)
             # -------------------------------------------------------------
-            if rule_type == "PROHIBITION":
-                # For obligations that carry negation_keywords (e.g. OBL_DL_003 —
-                # foreclosure fee prohibition), a compliant clause like
+            if rule_type in {"PROHIBITION", "PENALTY_PROHIBITION"}:
+                violation_patterns = obl.get("violation_patterns", [])
+                violation_match = any(re.search(pattern, clause_text, re.I) for pattern in violation_patterns)
+                if violation_patterns and not violation_match:
+                    continue
+                # For penalty prohibitions, evaluate negation in the scope of
+                # each matching penalty phrase rather than across the whole clause.
+                # A compliant clause like
                 # "exit without any foreclosure fee" should NOT be flagged FAIL.
-                # We first check the obligation-specific negation_keywords list,
-                # then fall back to the global _NEGATION_PREFIX_RE pattern.
+                # Generic prohibited actions may define obligation-specific
+                # negation phrases; penalty rules use phrase-scoped negation.
                 negation_kws = obl.get("negation_keywords", [])
-                clause_negated = False
-                if negation_kws:
-                    clause_negated = any(nk in text_lower for nk in negation_kws)
-                if not clause_negated:
-                    clause_negated = bool(_NEGATION_PREFIX_RE.search(text_lower))
+                clause_negated = any(nk in text_lower for nk in negation_kws)
+                if rule_type == "PENALTY_PROHIBITION":
+                    clause_negated = not _has_unnegated_penalty(clause_text, obl)
+                # Exemptions are evaluated only inside this contrast-separated
+                # segment. A compliant statement elsewhere cannot cancel an
+                # active permission in another segment.
+                if any(re.search(pattern, text_lower) for pattern in obl.get("compliance_exemption_patterns", [])):
+                    clause_negated = True
 
                 if clause_negated:
                     # Negation detected → not a violation; keep scanning other obligations
@@ -185,11 +199,14 @@ class RegulatoryObligationRegistry:
                 }
 
             # -------------------------------------------------------------
-            # 2. Cooling-Off Look-up Period Validation (Clause 8.2 & 8.1)
+            # 2. Cooling-Off Look-up Period Validation (Direction 10)
             # -------------------------------------------------------------
             if rule_type == "COOLING_OFF_VALIDATION":
                 # Check for zero / waived cooling off
-                waived = any(w in text_lower for w in ["waived", "no cooling", "zero cooling", "without cooling", "0 day", "0-day"])
+                waiver_patterns = obl.get("waiver_patterns", [])
+                if not waiver_patterns:
+                    raise ValueError(f"{obl['obligation_id']} must define waiver patterns")
+                waived = any(re.search(pattern, text_lower, re.I) for pattern in waiver_patterns)
                 if waived:
                     return {
                         "obligation_id": obl["obligation_id"],
@@ -206,21 +223,31 @@ class RegulatoryObligationRegistry:
                 # RBI Direction 10(i) applies a one-day minimum regardless of loan tenor.
                 # Tenor text is intentionally irrelevant to this threshold.
                 cooling_days = None
-                for pat in _COOLING_DAY_PATTERNS:
-                    m = pat.search(text_lower)
+                day_patterns = obl.get("day_duration_patterns", [])
+                hour_patterns = obl.get("hour_duration_patterns", [])
+                if not day_patterns or not hour_patterns:
+                    raise ValueError(f"{obl['obligation_id']} must define cooling-off duration patterns")
+                for pattern in day_patterns:
+                    m = re.search(pattern, text_lower, re.I)
                     if m:
-                        cooling_days = float(m.group(1))
+                        cooling_days = _number_value(m.group(1))
                         break
                 if cooling_days is None:
-                    durations = extract_durations(text_lower)
-                    if durations["hours"] and re.search(r"(?i)(?:(cooling|look[- ]?up).{0,25}\d+(?:\.\d+)?\s*hours?|\d+(?:\.\d+)?\s*hours?.{0,25}(cooling|look[- ]?up))", text_lower):
-                        cooling_days = min(durations["hours"]) / 24.0
-                    elif durations["days"]:
-                        cooling_days = min(durations["days"])
-                    elif durations["hours"]:
-                        cooling_days = min(durations["hours"]) / 24.0
+                    for pattern in hour_patterns:
+                        m = re.search(pattern, text_lower, re.I)
+                        if m:
+                            cooling_days = _number_value(m.group(1)) / 24.0
+                            break
 
-                minimum_days = float(obl.get("minimum_days", 1.0))
+                minimum_days = float(obl["minimum_days"])
+                if cooling_days is None:
+                    return {
+                        "obligation_id": obl["obligation_id"], "status": "FAIL",
+                        "circular_name": obl["circular_name"], "clause": obl["clause"],
+                        "page_number": obl.get("page_number"), "statutory_rule": obl["statutory_rule"],
+                        "remediation_advice": obl["remediation_advice"], "risk_level": "HIGH",
+                        "violation_reason": "The contract does not state a measurable cooling-off period."
+                    }
                 if cooling_days is not None and cooling_days < minimum_days:
                     return {
                         "obligation_id": obl["obligation_id"], "status": "FAIL",
@@ -232,36 +259,74 @@ class RegulatoryObligationRegistry:
 
                 # --- Check for active (non-negated) penalty during cooling-off ---
                 # First check: is there any negation covering penalty language?
-                has_negated_penalty = bool(_NEGATION_PREFIX_RE.search(text_lower))
-                # Second check: is there an active (non-negated) penalty keyword?
-                has_active_penalty = bool(_ACTIVE_PENALTY_WORD_RE.search(clause_text))
-                # Third check: percentage figure paired with an active penalty keyword
-                pcts = extract_percentages(text_lower)
-                has_pct_penalty = bool(pcts) and has_active_penalty
-
-                allowed_processing_fee = bool(re.search(r"(?i)(reasonable\s+)?one[- ]time\s+processing\s+fee", clause_text)) and bool(re.search(r"(?i)(disclos(?:e|ed|ure).{0,30}upfront|upfront.{0,30}disclos)", clause_text))
-                if (has_active_penalty or has_pct_penalty) and not has_negated_penalty and not allowed_processing_fee:
+                penalty_obligation_id = obl.get("penalty_obligation_id")
+                if not penalty_obligation_id:
+                    raise ValueError(f"{obl['obligation_id']} must identify its penalty obligation in the registry")
+                penalty_obligation = self.get_obligation(penalty_obligation_id)
+                if penalty_obligation is None:
+                    raise ValueError(f"{penalty_obligation_id} is required to validate cooling-off penalties")
+                has_active_penalty = _has_unnegated_penalty(clause_text, penalty_obligation)
+                # An allowed processing fee cannot excuse a distinct active penalty
+                # elsewhere in the same clause. The penalty matcher excludes an
+                # ordinary processing fee, so any active match is a violation.
+                fee_triggers = penalty_obligation.get("processing_fee_trigger_patterns", [])
+                allowed_fee_patterns = penalty_obligation.get("allowed_processing_fee_patterns", [])
+                if not fee_triggers or not allowed_fee_patterns:
+                    raise ValueError(f"{penalty_obligation_id} must define processing-fee conditions")
+                processing_fee_present = any(re.search(pattern, clause_text, re.I) for pattern in fee_triggers)
+                permitted_processing_fee = all(re.search(pattern, clause_text, re.I) for pattern in allowed_fee_patterns)
+                if has_active_penalty or (processing_fee_present and not permitted_processing_fee):
                     return {
-                        "obligation_id": "OBL_DL_003",
+                        "obligation_id": penalty_obligation_id,
                         "status": "FAIL",
                         "circular_name": obl["circular_name"],
-                        "clause": "Clause 8.1: Prepayment Penalty Prohibition during Cooling-Off",
+                        "clause": penalty_obligation["clause"],
                         "page_number": obl.get("page_number"),
-                        "statutory_rule": "A borrower shall be given an explicit option to exit without any penalty or foreclosure fee during the cooling-off period.",
-                        "remediation_advice": "Remove all foreclosure fees and exit charges during cooling-off look-up period.",
+                        "statutory_rule": penalty_obligation["violation_statutory_rule"],
+                        "remediation_advice": penalty_obligation["violation_remediation_advice"],
                         "risk_level": "CRITICAL",
-                        "violation_reason": "Prepayment or foreclosure penalty charged during the statutory cooling-off period."
+                        "violation_reason": penalty_obligation["violation_reason"]
                     }
 
             # -------------------------------------------------------------
-            # 3. Default Loss Guarantee (DLG) Cap (Clause 13.1 - Max 5%)
+            # 3. Default Loss Guarantee (DLG) Cap (Direction 23 - Max 5%)
             # -------------------------------------------------------------
             if rule_type == "PERCENTAGE_CAP":
                 max_pct = float(obl["max_percentage"])
-                percentages = extract_percentages(clause_text)
-                if percentages:
-                    violating_pct = [p for p in percentages if p > max_pct]
-                    if violating_pct:
+                dlg_terms_pattern = obl.get("percentage_subject_pattern")
+                if not dlg_terms_pattern:
+                    raise ValueError(f"{obl['obligation_id']} must define a DLG subject pattern")
+                dlg_terms = re.compile(dlg_terms_pattern, re.I)
+                related_percentages = []
+                # Associate each percentage with its nearest DLG mention in the same sentence.
+                # This avoids treating an adjacent APR/fee percentage as the DLG cover ratio.
+                for sentence in re.split(r"(?<=[.;!?])\s+|[;\n]", clause_text):
+                    dlg_positions = [m.start() for m in dlg_terms.finditer(sentence)]
+                    pct_matches = list(PERCENTAGE_REGEX.finditer(sentence))
+                    for dlg_position in dlg_positions:
+                        if not pct_matches:
+                            continue
+                        nearest = min(pct_matches, key=lambda pct: abs(pct.start() - dlg_position))
+                        max_distance = int(obl.get("percentage_link_max_distance", 60))
+                        if abs(nearest.start() - dlg_position) <= max_distance:
+                            related_percentages.append(_number_value(nearest.group(1)))
+                if related_percentages:
+                    violating_pct = [p for p in related_percentages if p > max_pct]
+                    denominator_patterns = obl.get("required_denominator_patterns", [])
+                    invalid_denominator_patterns = obl.get("invalid_denominator_patterns", [])
+                    if not denominator_patterns or not invalid_denominator_patterns:
+                        raise ValueError(f"{obl['obligation_id']} must define DLG denominator patterns")
+                    # Denominator language must occur in the DLG percentage's sentence.
+                    relevant_sentences = [sentence for sentence in re.split(r"(?<=[.;!?])\s+|[;\n]", clause_text)
+                                          if dlg_terms.search(sentence) and PERCENTAGE_REGEX.search(sentence)]
+                    denominator = any(re.search(p, sentence, re.I) for sentence in relevant_sentences for p in denominator_patterns)
+                    wrong_denominator = any(re.search(p, sentence, re.I) for sentence in relevant_sentences for p in invalid_denominator_patterns)
+                    if violating_pct or wrong_denominator or not denominator:
+                        reason = (
+                            f"Default Loss Guarantee of {violating_pct[0]}% exceeds statutory cap of {max_pct}%."
+                            if violating_pct else
+                            "DLG cap must be calculated against the total amount disbursed out of the identified loan portfolio."
+                        )
                         return {
                             "obligation_id": obl["obligation_id"],
                             "status": "FAIL",
@@ -271,14 +336,72 @@ class RegulatoryObligationRegistry:
                             "statutory_rule": obl["statutory_rule"],
                             "remediation_advice": obl["remediation_advice"],
                             "risk_level": obl.get("risk_level", "HIGH"),
-                            "violation_reason": f"Default Loss Guarantee of {violating_pct[0]}% exceeds statutory cap of {max_pct}%."
+                            "violation_reason": reason
                         }
 
             # -------------------------------------------------------------
-            # 4. Hourly SLA (e.g. 6-Hour Cyber Incident Reporting Timeline)
+            # 4. KYC V-CIP technical prohibition/boundary checks
+            # -------------------------------------------------------------
+            if rule_type == "TECHNICAL_STANDARD":
+                violation_patterns = obl.get("violation_patterns", [])
+                if any(re.search(pattern, clause_text, re.I) for pattern in violation_patterns):
+                    return {
+                        "obligation_id": obl["obligation_id"],
+                        "status": "FAIL",
+                        "circular_name": obl["circular_name"],
+                        "clause": obl["clause"],
+                        "page_number": None,
+                        "statutory_rule": obl["statutory_rule"],
+                        "remediation_advice": obl["remediation_advice"],
+                        "risk_level": obl.get("risk_level", "HIGH"),
+                        "violation_reason": f"Explicit V-CIP deviation identified: {obl['title']}"
+                    }
+
+            # -------------------------------------------------------------
+            # 5. KYC periodic updation maximum intervals
+            # -------------------------------------------------------------
+            if rule_type == "SCHEDULE_VALIDATION":
+                interval_limits = obl.get("max_intervals_years", {})
+                conditional_exemptions = obl.get("conditional_exemption_patterns", [])
+                transition_language = any(
+                    re.search(pattern, text_lower, re.I) for pattern in conditional_exemptions
+                )
+                valid_through = obl.get("conditional_exemption_valid_through")
+                if transition_language and valid_through:
+                    evaluation_date = date.fromisoformat(as_of_date) if as_of_date else date.today()
+                    transition_exemption = evaluation_date <= date.fromisoformat(valid_through)
+                else:
+                    transition_exemption = False
+                for tier, limit in interval_limits.items():
+                    tier_re = re.escape(tier) + r"[- ]risk(?:\s+customers?)?"
+                    patterns = (
+                        rf"\b{tier_re}\b.{{0,100}}?\b(?:every|once in every|once every|at least once every|within)\s+({_NUMBER_TOKEN})\s+years?\b",
+                        rf"\b(?:every|once in every|once every|at least once every|within)\s+({_NUMBER_TOKEN})\s+years?\b.{{0,100}}?\b{tier_re}\b",
+                    )
+                    durations = [
+                        _number_value(match.group(1))
+                        for pattern in patterns
+                        for match in re.finditer(pattern, text_lower, re.I)
+                    ]
+                    duration = max(durations) if durations else None
+                    if duration is not None and duration > float(limit) and not (tier == "low" and transition_exemption):
+                        return {
+                            "obligation_id": obl["obligation_id"],
+                            "status": "FAIL",
+                            "circular_name": obl["circular_name"],
+                            "clause": obl["clause"],
+                            "page_number": None,
+                            "statutory_rule": obl["statutory_rule"],
+                            "remediation_advice": obl["remediation_advice"],
+                            "risk_level": obl.get("risk_level", "HIGH"),
+                            "violation_reason": f"{tier.title()}-risk KYC interval of {duration:g} years exceeds the {float(limit):g}-year maximum."
+                        }
+
+            # -------------------------------------------------------------
+            # 6. Hourly SLA (e.g. 6-Hour RBI Cyber Incident Reporting Timeline)
             # -------------------------------------------------------------
             if rule_type == "HOURLY_SLA":
-                max_hours = obl.get("max_hours", 6.0)
+                max_hours = float(obl["max_hours"])
                 durations = extract_durations(text_lower)
                 violating_hours = [h for h in durations["hours"] if h > max_hours]
                 violating_days = [d for d in durations["days"] if d * 24.0 > max_hours]

@@ -1,6 +1,7 @@
 """Naive Dense-Only Baseline RAG Pipeline for controlled ablation comparison."""
 
 from pathlib import Path
+import json
 from typing import List, Dict, Any
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from fastembed import TextEmbedding
@@ -30,6 +31,9 @@ class NaiveBaselineRAG:
         )
 
         md_files = list(Path(markdown_dir).glob("*.md"))
+        registry_path = Path("data/regulatory_registry.json")
+        registry_data = json.loads(registry_path.read_text(encoding="utf-8-sig")) if registry_path.exists() else {"documents": []}
+        file_to_id = {Path(doc.get("source_filepath", "")).name: doc.get("document_id") for doc in registry_data.get("documents", [])}
         all_chunks = []
         for mf in md_files:
             with open(mf, "r", encoding="utf-8") as f:
@@ -39,7 +43,8 @@ class NaiveBaselineRAG:
                 all_chunks.append({
                     "id": f"{mf.stem}_{idx}",
                     "text": c,
-                    "source": mf.name
+                    "source": mf.name,
+                    "document_id": file_to_id.get(mf.name),
                 })
 
         print(f"[BASELINE] Split {len(md_files)} documents into {len(all_chunks)} naive 500-char chunks.")
@@ -55,7 +60,7 @@ class NaiveBaselineRAG:
                 models.PointStruct(
                     id=i + idx,
                     vector=vec,
-                    payload={"text": b["text"], "source": b["source"]}
+                    payload={"text": b["text"], "source": b["source"], "document_id": b["document_id"]}
                 )
                 for idx, (b, vec) in enumerate(zip(batch, vectors))
             ]
@@ -78,6 +83,10 @@ class NaiveBaselineRAG:
         ).points
 
         contexts = [h.payload.get("text", "") for h in hits]
+        retrieved_documents = [
+            {"text": h.payload.get("text", ""), "document_id": h.payload.get("document_id")}
+            for h in hits
+        ]
 
         # Pass directly to LLM without grading
         llm = get_llm(settings.SYNTHESIS_LLM_MODEL, temperature=0.0, max_tokens=1024)
@@ -94,4 +103,5 @@ class NaiveBaselineRAG:
             "question": question,
             "answer": answer,
             "retrieved_contexts": contexts,
+            "retrieved_documents": retrieved_documents,
         }

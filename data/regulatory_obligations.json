@@ -9,7 +9,7 @@
       "title": "Mobile Resource and Contact Scraping Prohibition",
       "circular_name": "Reserve Bank of India (Digital Lending) Directions, 2025",
       "circular_number": "RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)",
-      "clause": "Clause 10.2: Collection, Usage and Sharing of Borrower Data",
+      "clause": "Direction 12(i): Collection, usage and sharing of borrower data",
       "page_number": null,
       "rule_type": "PROHIBITION",
       "keywords": [
@@ -22,10 +22,19 @@
         "file and media",
         "photo gallery"
       ],
+      "violation_patterns": [
+        "\\b(?:may|can|could|will|shall|must|is authorized to|is permitted to)\\s+(?!not\\b)(?:access|collect|scrape|read|use)\\b.{0,60}\\b(?:contacts?|phonebooks?|call[ -]*logs?|telephony|files?|media|gallery)\\b",
+        "\\b(?:accesses|collects|scrapes|reads|uses)\\b.{0,60}\\b(?:contacts?|phonebooks?|call[ -]*logs?|telephony|files?|media|gallery)\\b"
+      ],
       "statutory_rule": "DLAs are explicitly prohibited from accessing mobile phone resources, including file and media storage, contact lists, phonebooks, call logs, and telephony functions.",
       "remediation_advice": "Remove all clauses granting access to borrower contacts, call logs, or media files. Limit mobile permissions strictly to one-time camera/microphone/location access for onboarding and KYC with prior explicit consent.",
       "risk_level": "CRITICAL",
-      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0"
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
+      "compliance_exemption_patterns": [
+        "(?:must|shall|may)\\s+not\\s+(?:access|collect|scrape|read|use).{0,50}(?:contact|phonebook|call\\s*log|telephony|file|media|gallery)",
+        "(?:prohibited|forbidden)\\s+from\\s+(?:accessing|collecting|scraping).{0,50}(?:contact|phonebook|call\\s*log|telephony|file|media|gallery)",
+        "no\\s+access\\s+to.{0,35}(?:contact|phonebook|call\\s*log|telephony|file|media|gallery)"
+      ]
     },
     {
       "obligation_id": "OBL_DL_002",
@@ -36,6 +45,7 @@
       "clause": "Direction 10(i): Cooling-off period",
       "page_number": null,
       "rule_type": "COOLING_OFF_VALIDATION",
+      "penalty_obligation_id": "OBL_DL_003",
       "keywords": [
         "cooling-off",
         "cooling off",
@@ -47,7 +57,21 @@
       "remediation_advice": "Set a cooling-off period of at least one day for every digital loan.",
       "risk_level": "HIGH",
       "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
-      "minimum_days": 1
+      "minimum_days": 1,
+      "day_duration_patterns": [
+        "(?i)(zero|one|two|three|four|five|six|seven|eight|nine|ten|half|\\d+(?:\\.\\d+)?)\\s*[-\\s]?(?:calendar\\s+)?day[s]?\\s*(?:cooling(?:-off)?|look-?up)",
+        "(?i)cooling(?:-off)?\\s*(?:look-?up\\s*)?(?:period|window)?\\s*(?:(?:is|shall\\s+be|must\\s+be)\\s+)?(?:of\\s+)?(?:at\\s+least\\s+|not\\s+less\\s+than\\s+)?(zero|one|two|three|four|five|six|seven|eight|nine|ten|half|\\d+(?:\\.\\d+)?)\\s*(?:calendar\\s+)?days?",
+        "(?i)look-?up\\s*(?:period\\s*)?(?:of\\s*)?(zero|one|two|three|four|five|six|seven|eight|nine|ten|half|\\d+(?:\\.\\d+)?)\\s*(?:calendar\\s+)?days?"
+      ],
+      "hour_duration_patterns": [
+        "(?i)(zero|one|two|three|four|five|six|seven|eight|nine|ten|half|\\d+(?:\\.\\d+)?)\\s*[- ]?hours?\\s*(?:cooling(?:-off)?|look-?up)",
+        "(?i)cooling(?:-off)?\\s*(?:period|window)?\\s*(?:(?:is|shall\\s+be|must\\s+be)\\s+)?(?:of\\s+)?(?:at\\s+least\\s+|not\\s+less\\s+than\\s+)?(zero|one|two|three|four|five|six|seven|eight|nine|ten|half|\\d+(?:\\.\\d+)?)\\s*hours?",
+        "(?i)look-?up\\s*(?:period\\s*)?(?:of\\s*)?(zero|one|two|three|four|five|six|seven|eight|nine|ten|half|\\d+(?:\\.\\d+)?)\\s*hours?"
+      ],
+      "waiver_patterns": [
+        "\\bwaived\\b", "\\bno\\s+cooling(?:-off)?\\b", "\\bzero\\s+cooling(?:-off)?\\b",
+        "\\bwithout\\s+(?:a\\s+)?cooling(?:-off)?\\b", "\\b0\\s*[- ]?day\\b"
+      ]
     },
     {
       "obligation_id": "OBL_DL_003",
@@ -57,7 +81,7 @@
       "circular_number": "RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)",
       "clause": "Direction 10(i)-(ii): Exit option and processing fee",
       "page_number": null,
-      "rule_type": "PROHIBITION",
+      "rule_type": "PENALTY_PROHIBITION",
       "keywords": [
         "prepayment",
         "foreclosure",
@@ -76,10 +100,38 @@
         "waived",
         "free of charge"
       ],
+      "context_keywords": ["cooling-off", "cooling off", "look-up", "look up"],
       "statutory_rule": "Borrowers may exit during the cooling-off period by paying principal and proportionate APR without penalty; a reasonable one-time processing fee may be retained if disclosed upfront.",
       "remediation_advice": "Remove penalties; retain only a reasonable one-time processing fee disclosed upfront.",
       "risk_level": "CRITICAL",
-      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0"
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
+      "penalty_term_patterns": [
+        "\\bforeclosure\\s*(?:fee|penalt(?:y|ies))\\b",
+        "\\bprepayment\\s*penalt(?:y|ies)\\b",
+        "\\bpre-payment\\s*penalt(?:y|ies)\\b",
+        "\\bexit\\s*(?:charge|penalt(?:y|ies))\\b",
+        "\\bpenalt(?:y|ies)\\b", "\\bpenalty\\s*fee\\b", "\\bpenal\\s+charges?\\b"
+      ],
+      "penalty_negation_prefix_patterns": [
+        "\\bwithout\\b(?:\\s+(?:any\\s+)?[\\w-]+){0,3}\\s*$",
+        "\\bno\\b(?:\\s+[\\w-]+){0,3}\\s*$",
+        "\\bnot\\s+(?:subject\\s+to|liable\\s+for|charged\\s+any)$",
+        "\\b(?:not|never)\\s+(?:be\\s+)?(?:charged|levied|imposed|payable|applied|charge|levy|impose|apply)(?:\\s+(?:any|a|the))?\\s*$",
+        "\\b(?:waived|exempt|free\\s+of)\\s+(?:from\\s+)?(?:[\\w-]+\\s+){0,3}$"
+      ],
+      "penalty_negation_suffix_patterns": [
+        "^\\s*(?:is|are|was|were)?\\s*(?:not\\s+(?:applicable|charged|levied|payable|imposed)|shall\\s+not\\s+be\\s+(?:charged|levied|imposed)|(?:fully\\s+)?waived|does\\s+not\\s+apply|[- ]free|not\\s+levied)\\b"
+      ],
+      "violation_statutory_rule": "Direction 10(i) allows exit by paying principal and proportionate APR without penalty during cooling-off; under Direction 10(ii), only a reasonable one-time processing fee disclosed upfront in the KFS may be retained.",
+      "violation_remediation_advice": "Remove exit penalties and foreclosure charges; retain only a reasonable one-time processing fee disclosed upfront in the KFS.",
+      "violation_reason": "A penalty applies, or a processing fee is not both reasonable and one-time with upfront KFS disclosure, during the statutory cooling-off period.",
+      "processing_fee_trigger_patterns": [
+        "\\bprocessing\\s+(?:fee|charge|charges)\\b"
+      ],
+      "allowed_processing_fee_patterns": [
+        "(?i)(reasonable\\s+)?one[- ]time\\s+processing\\s+fee",
+        "(?i)(disclos(?:e|ed|ure).{0,30}upfront|upfront.{0,30}disclos)"
+      ]
     },
     {
       "obligation_id": "OBL_DL_004",
@@ -87,7 +139,7 @@
       "title": "Direct Disbursal and Repayment Prohibition on Pass-Through / Pool Accounts",
       "circular_name": "Reserve Bank of India (Digital Lending) Directions, 2025",
       "circular_number": "RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)",
-      "clause": "Clause 4.1 & 4.2: Direct Disbursals & Repayments (No Pool Accounts)",
+      "clause": "Direction 9(i)-(ii): Disbursal and repayment",
       "page_number": null,
       "rule_type": "PROHIBITION",
       "keywords": [
@@ -98,18 +150,26 @@
         "centralized collection account",
         "collection pool"
       ],
-      "statutory_rule": "REs shall ensure that all loan disbursals and repayments are executed directly into the bank account of the borrower without any pass-through or pool account of any third party or LSP.",
-      "remediation_advice": "Eliminate routing through third-party or LSP escrow/collection pool accounts. Disburse loan funds directly into borrower bank account.",
+      "violation_patterns": [
+        "\\b(?:may|can|could|will|shall|must|is authorized to|is permitted to)\\s+(?!not\\b)(?:route|routed|disburse|disbursed|repay|repaid|collect|paid)\\b.{0,70}\\b(?:through|into)\\s+(?:a\\s+)?(?:third[- ]party\\s+)?(?:lsp\\s+)?(?:pool|pass[- ]through|escrow|collection)\\s+account\\b",
+        "\\b(?:repayments?|disbursements?|collections?)\\s+(?:are|may be|will be|shall be)\\s+routed\\s+through\\s+(?:the\\s+)?(?:a\\s+)?(?:third[- ]party\\s+)?(?:lsp\\s+)?(?:pool|pass[- ]through|escrow|collection)\\s+account\\b"
+      ],
+      "statutory_rule": "Direction 9(i) requires loan disbursals to go to the borrower's bank account, subject to stated statutory/regulatory, co-lending, and specific end-use exceptions. Direction 9(ii) requires repayments to be made directly into the RE's bank account without a third-party or LSP pass-through/pool account.",
+      "remediation_advice": "Route permitted loan disbursements to the borrower's account (or the allowed end-beneficiary/RE account for a stated exception) and repayments directly to the RE's bank account without third-party pass-through or pool accounts.",
       "risk_level": "CRITICAL",
-      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0"
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
+      "compliance_exemption_patterns": [
+        "(?:no|not|shall not|must not|without).{0,60}(?:pool account|pass[- ]through account|collection pool)",
+        "(?:pool account|pass[- ]through account|collection pool).{0,40}(?:not used|prohibited|not permitted)"
+      ]
     },
     {
       "obligation_id": "OBL_DL_005",
       "category": "DIGITAL_LENDING",
-      "title": "Prohibition of Biometric Data and Credential Storage",
+      "title": "Prohibition of Biometric Data Storage or Collection",
       "circular_name": "Reserve Bank of India (Digital Lending) Directions, 2025",
       "circular_number": "RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)",
-      "clause": "Clause 11.2: Biometric Data Storage Prohibition",
+      "clause": "Direction 13(iii): Storage of data",
       "page_number": null,
       "rule_type": "PROHIBITION",
       "keywords": [
@@ -119,10 +179,18 @@
         "biometric template",
         "store biometric"
       ],
-      "statutory_rule": "REs shall ensure that no biometric data or raw fingerprint/facial templates are stored or collected on the servers or systems of DLAs or LSPs.",
+      "violation_patterns": [
+        "\\b(?:may|can|could|will|shall|must|is authorized to|is permitted to)\\s+(?!not\\b)(?:store|collect|retain|record)\\b.{0,60}\\b(?:biometric data|fingerprints?|face templates?)\\b",
+        "\\b(?:stores|collects|retains|records)\\b.{0,60}\\b(?:biometric data|fingerprints?|face templates?)\\b"
+      ],
+      "statutory_rule": "Direction 13(iii) requires REs to ensure that no biometric data is stored or collected by the RE and LSP, unless allowed under extant statutory guidelines.",
       "remediation_advice": "Remove all clauses permitting storage or retention of borrower biometric data on DLA or partner servers.",
       "risk_level": "CRITICAL",
-      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0"
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
+      "compliance_exemption_patterns": [
+        "(?:no|not|shall not|must not|without).{0,50}(?:biometric data|fingerprint|face template).{0,35}(?:store|collect|retain|record)",
+        "(?:biometric data|fingerprint|face template).{0,40}(?:not stored|not collected|not retained|not recorded)"
+      ]
     },
     {
       "obligation_id": "OBL_DL_006",
@@ -134,6 +202,8 @@
       "page_number": null,
       "rule_type": "PERCENTAGE_CAP",
       "max_percentage": 5.0,
+      "percentage_link_max_distance": 60,
+      "percentage_subject_pattern": "\\b(?:dlg|fldg|default\\s+loss\\s+guarantee|first\\s+loss\\s+default|guarantee\\s+cover)\\b",
       "keywords": [
         "dlg",
         "fldg",
@@ -141,10 +211,17 @@
         "first loss default",
         "loss sharing"
       ],
-      "statutory_rule": "The DLG cover shall not exceed five percent of the total amount disbursed in the underlying loan portfolio.",
-      "remediation_advice": "Cap DLG at 5% of the total amount disbursed in the underlying loan portfolio.",
+      "statutory_rule": "At any given time, total DLG cover on an outstanding portfolio specified upfront shall not exceed 5% of the total amount disbursed out of that loan portfolio.",
+      "remediation_advice": "Cap the total DLG cover at 5% of the total amount disbursed out of the identified loan portfolio at any given time.",
       "risk_level": "HIGH",
-      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0"
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
+      "required_denominator_patterns": [
+        "total\\s+amount\\s+disbursed\\s+out\\s+of\\s+(?:(?:the|that|underlying)\\s+)?loan\\s+portfolio",
+        "total\\s+amount\\s+disbursed\\s+out\\s+of\\s+the\\s+underlying\\s+loan\\s+portfolio"
+      ],
+      "invalid_denominator_patterns": [
+        "(?:of|against)\\s+(?:the\\s+)?(?:loan\\s+amount|principal|outstanding\\s+balance|loan\\s+value|total\\s+portfolio\\s+value)\\b"
+      ]
     },
     {
       "obligation_id": "OBL_DL_007",
@@ -152,7 +229,7 @@
       "title": "Mandatory Key Fact Statement (KFS) Disclosure Before Loan Execution",
       "circular_name": "Reserve Bank of India (Digital Lending) Directions, 2025",
       "circular_number": "RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)",
-      "clause": "Clause 6.1 & 6.2: Key Fact Statement (KFS) Mandatory Disclosure",
+      "clause": "Direction 8(i): Disclosures to borrowers / KFS",
       "page_number": null,
       "rule_type": "PROHIBITION",
       "keywords": [
@@ -164,13 +241,17 @@
       ],
       "negation_keywords": [],
       "context_keywords": [
-        "skip",
-        "without",
-        "not required",
-        "waive",
-        "exempt",
-        "omit",
-        "bypass"
+        "skip", "without", "not required", "waive", "exempt", "omit", "bypass"
+      ],
+      "violation_patterns": [
+        "\\bwithout\\s+(?:providing\\s+)?(?:a\\s+)?(?:kfs|key fact statement)\\b",
+        "\\b(?:skip|omit|bypass|waive|exempt).{0,35}\\b(?:kfs|key fact statement)\\b",
+        "\\b(?:kfs|key fact statement).{0,35}\\b(?:not required|not provided|waived|omitted|bypassed)\\b"
+      ],
+      "compliance_exemption_patterns": [
+        "\\b(?:kfs|key fact statement)\\b.{0,35}(?:shall|must|will)\\s+not\\s+(?:be\\s+)?(?:omit(?:ted)?|waiv(?:e|ed)|skip(?:ped)?|bypass(?:ed)?)",
+        "(?:shall|must|will)\\s+not\\s+(?:be\\s+)?(?:omit(?:ted)?|waiv(?:e|ed)|skip(?:ped)?|bypass(?:ed)?).{0,35}\\b(?:kfs|key fact statement)\\b",
+        "\\b(?:kfs|key fact statement)\\b.{0,25}not\\s+(?:be\\s+)?(?:omit(?:ted)?|waiv(?:e|ed)|skip(?:ped)?|bypass(?:ed)?)"
       ],
       "statutory_rule": "REs must mandatorily provide a standardised Key Fact Statement (KFS) to the borrower before execution of the loan contract, disclosing the all-inclusive APR, repayment schedule, recovery mechanism, and grievance redressal contact.",
       "remediation_advice": "Ensure the KFS is provided to the borrower before contract execution containing the all-inclusive APR, fees, repayment schedule, and grievance officer contact.",
@@ -183,7 +264,7 @@
       "title": "Interest Rate Disclosure and Annual Percentage Rate (APR) Transparency",
       "circular_name": "Reserve Bank of India (Digital Lending) Directions, 2025",
       "circular_number": "RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)",
-      "clause": "Clause 7.1: Annual Percentage Rate (APR) Disclosure Obligation",
+      "clause": "Direction 4(i) and 8(i): APR and KFS disclosure",
       "page_number": null,
       "rule_type": "PROHIBITION",
       "keywords": [
@@ -193,18 +274,26 @@
         "undisclosed charge",
         "hidden interest"
       ],
+      "violation_patterns": [
+        "\\b(?:may|can|could|will|shall|must|is authorized to)\\s+(?!not\\b)(?:charge|levy|collect|apply)\\b.{0,50}\\b(?:hidden|undisclosed)\\s+(?:fees?|charges?|interest)\\b",
+        "\\b(?:hidden|undisclosed)\\s+(?:fees?|charges?|interest)\\b.{0,40}\\b(?:will be|shall be|are)\\s+(?:charged|levied|collected|applied)\\b"
+      ],
       "statutory_rule": "REs shall ensure complete and upfront disclosure of the Annual Percentage Rate (APR) inclusive of all fees, charges, and cost components. No hidden charges or undisclosed fees may be levied on the borrower.",
       "remediation_advice": "Disclose all fees and charges upfront in the KFS and loan agreement as part of the all-inclusive APR. Remove any provision permitting hidden or undisclosed charges.",
       "risk_level": "HIGH",
-      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0"
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
+      "compliance_exemption_patterns": [
+        "(?:no|not|shall not|must not|without).{0,40}(?:hidden charge|undisclosed fee|hidden fee|undisclosed charge|hidden interest)",
+        "(?:hidden charge|undisclosed fee|hidden fee|undisclosed charge|hidden interest).{0,40}(?:not permitted|not levied|not charged|prohibited)"
+      ]
     },
     {
       "obligation_id": "OBL_KYC_001",
       "category": "KYC",
-      "title": "V-CIP Video Encryption and Indian Geo-Tagging Standards",
+      "title": "V-CIP Liveness, GPS Geo-Tagging, and Security Testing",
       "circular_name": "Master Direction - Know Your Customer (KYC) Direction, 2016",
       "circular_number": "RBI/DBR/2015-16/18 (Master Direction DBR.AML.BC.No.81/14.01.001/2015-16)",
-      "clause": "Clause 18 & 27: V-CIP Live Video and Geo-Tagging Standards",
+      "clause": "Paragraph 18(a)(ii), 18(a)(iv)-(v), 18(a)(vii), and 18(b)(i): V-CIP standards",
       "page_number": null,
       "rule_type": "TECHNICAL_STANDARD",
       "keywords": [
@@ -214,8 +303,12 @@
         "geo-tagging",
         "liveness check"
       ],
-      "statutory_rule": "V-CIP live video interactions must include real-time liveness checks, AES-256 encrypted channels, and verifiable geo-tagging confirming customer physical presence within Indian territory.",
-      "remediation_advice": "Incorporate explicit contractual stipulations mandating AES-256 video encryption, active liveness validation, and Indian geo-tagging checks during V-CIP.",
+      "violation_patterns": [
+        "\\b(?:v[- ]cip|video kyc)\\b.{0,100}\\b(?:without|does not|do not|shall not|will not|not include|not capture|omits?)\\b.{0,60}\\b(?:liveness|spoof detection|live gps|geo[- ]tagging|date[- ]time stamp|face matching|end[- ]to[- ]end encryption|security audit)\\b",
+        "\\b(?:liveness|spoof detection|live gps|geo[- ]tagging|date[- ]time stamp|face matching)\\b.{0,60}\\b(?:not required|not used|not captured|not recorded|omitted)\\b"
+      ],
+      "statutory_rule": "RBI KYC Direction paragraph 18 requires liveness checks by trained officials, live GPS coordinates and a date-time stamp in video recordings, and V-CIP infrastructure testing including end-to-end encryption capability. The Direction does not specify AES-256 or an India-only GPS rule.",
+      "remediation_advice": "Require V-CIP workflows to meet paragraph 18's liveness, recording, geo-tagging, end-to-end encryption testing, and security audit controls; avoid claiming a specific AES cipher unless separately required by applicable policy.",
       "risk_level": "HIGH"
     },
     {
@@ -224,17 +317,37 @@
       "title": "Periodic KYC Updation Timeline Schedule",
       "circular_name": "Master Direction - Know Your Customer (KYC) Direction, 2016",
       "circular_number": "RBI/DBR/2015-16/18 (Master Direction DBR.AML.BC.No.81/14.01.001/2015-16)",
-      "clause": "Clause 38: Periodic Updation of KYC",
+      "clause": "Paragraph 38: Periodic Updation of KYC",
       "page_number": null,
       "rule_type": "SCHEDULE_VALIDATION",
       "keywords": [
         "periodic updation",
         "re-kyc",
         "kyc update schedule",
-        "periodic kyc"
+        "periodic kyc",
+        "kyc update",
+        "high-risk customer",
+        "medium-risk customer",
+        "low-risk customer",
+        "high-risk kyc",
+        "medium-risk kyc",
+        "low-risk kyc",
+        "high risk kyc",
+        "medium risk kyc",
+        "low risk kyc"
       ],
-      "statutory_rule": "Periodic KYC update must be carried out at least once every 2 years for high-risk customers, once every 8 years for medium-risk customers, and once every 10 years for low-risk customers.",
-      "remediation_advice": "Align customer KYC review schedules to RBI Section 38 risk tiers: at least every 2 years (high risk), 8 years (medium risk), and 10 years (low risk).",
+      "max_intervals_years": {
+        "high": 2,
+        "medium": 8,
+        "low": 10
+      },
+      "conditional_exemption_patterns": [
+        "low[- ]risk.{0,80}individual.{0,160}(?:one year|12 months).{0,100}(?:june 30,? 2026|2026-06-30).{0,40}whichever is later",
+        "(?:one year|12 months).{0,100}after.{0,50}due.{0,140}low[- ]risk.{0,80}individual.{0,100}(?:june 30,? 2026|2026-06-30).{0,40}whichever is later"
+      ],
+      "conditional_exemption_valid_through": "2026-06-30",
+      "statutory_rule": "Periodic KYC updation must be carried out at least once every 2 years for high-risk customers, once every 8 years for medium-risk customers, and once every 10 years for low-risk customers, measured from account opening or the last KYC update. Paragraph 38 separately allowed a temporary extension for overdue low-risk individual accounts through June 30, 2026, or one year after the due date, whichever was later.",
+      "remediation_advice": "Align customer KYC review schedules to RBI paragraph 38 risk tiers: at least every 2 years (high risk), 8 years (medium risk), and 10 years (low risk). Apply the overdue low-risk individual transition only for evaluations within its registered validity period.",
       "risk_level": "HIGH"
     },
     {
@@ -242,8 +355,8 @@
       "category": "CYBER_RESILIENCE",
       "title": "Mandatory 6-Hour Cyber Incident Reporting Timeline",
       "circular_name": "Master Direction on Cyber Resilience and Digital Payment Security Controls for non-bank Payment System Operators (PSOs)",
-      "circular_number": "RBI/2024-25/54 (DOS.CO.CSITE.SEC.No.54/31.01.015/2024-25)",
-      "clause": "Clause 14: Cybersecurity Incident Reporting Timeline",
+      "circular_number": "RBI/DPSS/2024-25/123 (CO.DPSS.OVRST.No.S447/06-26-002/2024-25)",
+      "clause": "Section III, paragraph 22(4): Incident Response",
       "page_number": null,
       "rule_type": "HOURLY_SLA",
       "max_hours": 6.0,
@@ -254,31 +367,66 @@
         "cyber incident",
         "cyber attack"
       ],
-      "statutory_rule": "Payment System Operators must report any cybersecurity incident to CERT-In and RBI within six (6) hours of detection.",
-      "remediation_advice": "Amend cybersecurity incident reporting SLA to a maximum of six (6) hours from detection.",
+      "statutory_rule": "For unusual incidents including cyber-attacks and critical system outages, non-bank PSOs must report to RBI in the Incident Reporting Format within six hours of detection; any cybersecurity incident must also be reported to CERT-In.",
+      "remediation_advice": "Report unusual incidents to RBI within six hours of detection, and report cybersecurity incidents to CERT-In within the applicable CERT-In deadline.",
       "risk_level": "CRITICAL"
     },
     {
       "obligation_id": "OBL_CYB_002",
       "category": "CYBER_RESILIENCE",
-      "title": "Multi-Factor Authentication (MFA) Mandatory for Digital Payment Access",
+      "title": "Multi-Factor Authentication for Privileged Accounts",
       "circular_name": "Master Direction on Cyber Resilience and Digital Payment Security Controls for non-bank Payment System Operators (PSOs)",
-      "circular_number": "RBI/2024-25/54 (DOS.CO.CSITE.SEC.No.54/31.01.015/2024-25)",
-      "clause": "Clause 7.3: Multi-Factor Authentication (MFA) Requirement",
+      "circular_number": "RBI/DPSS/2024-25/123 (CO.DPSS.OVRST.No.S447/06-26-002/2024-25)",
+      "clause": "Section III, paragraph 15(5): Identity and Access Management",
       "page_number": null,
       "rule_type": "PROHIBITION",
       "keywords": [
-        "single factor",
-        "single-factor",
-        "password only",
-        "no mfa",
-        "without mfa",
-        "bypass mfa",
-        "skip mfa"
+        "privileged account",
+        "privileged access",
+        "administrative privileged account"
       ],
-      "statutory_rule": "PSOs shall implement Multi-Factor Authentication (MFA) for all customer-facing digital payment transactions and backend administrative access to payment systems.",
-      "remediation_advice": "Implement MFA for all digital payment access points. Single-factor (password-only) authentication is prohibited for payment system operator interfaces.",
-      "risk_level": "CRITICAL"
+      "violation_patterns": [
+        "\\b(?:privileged account|privileged access|administrative privileged account)\\b.{0,80}\\b(?:password[- ]only|single[- ]factor|without mfa|no mfa|mfa not (?:enabled|required|used))\\b",
+        "\\b(?:password[- ]only|single[- ]factor|without mfa|no mfa|mfa not (?:enabled|required|used))\\b.{0,80}\\b(?:privileged account|privileged access)\\b"
+      ],
+      "statutory_rule": "The RBI Cyber Resilience Directions paragraph 15(5) requires multi-factor authentication for use of privileged accounts and tight monitoring with appropriate controls, including a rotation policy.",
+      "remediation_advice": "Require multi-factor authentication and appropriate monitoring and rotation controls for privileged accounts, as required by paragraph 15(5).",
+      "risk_level": "CRITICAL",
+      "compliance_exemption_patterns": [
+        "(?:mfa|multi[- ]factor authentication).{0,50}(?:required|enabled|enforced|implemented).{0,30}privileged",
+        "privileged.{0,50}(?:mfa|multi[- ]factor authentication).{0,30}(?:required|enabled|enforced|implemented)",
+        "privileged.{0,40}(?:shall|must|should)\\s+not\\s+use\\s+(?:single[- ]factor|password[- ]only)"
+      ]
+    },
+    {
+      "obligation_id": "OBL_CYB_003",
+      "category": "CYBER_RESILIENCE",
+      "title": "Multi-Factor Authentication for Electronic Payment Debits",
+      "circular_name": "Master Direction on Cyber Resilience and Digital Payment Security Controls for non-bank Payment System Operators (PSOs)",
+      "circular_number": "RBI/DPSS/2024-25/123 (CO.DPSS.OVRST.No.S447/06-26-002/2024-25)",
+      "clause": "Section III, paragraph 27(1): Other Security Measures",
+      "page_number": null,
+      "rule_type": "PROHIBITION",
+      "keywords": [
+        "single factor", "single-factor", "password only", "password-only",
+        "without mfa", "mfa not enabled", "mfa not used", "mfa not required",
+        "no mfa", "without multi-factor authentication"
+      ],
+      "violation_patterns": [
+        "\\b(?:payment|transaction|debit).{0,90}\\b(?:uses?|requires?|allows?|permits?)\\s+(?!not\\b)(?:single[- ]factor|password[- ]only)\\b",
+        "\\b(?:single[- ]factor|password[- ]only)\\b(?:(?!\\bnot\\b).){0,90}\\b(?:payment|transaction|debit)\\b",
+        "\\b(?:payment|transaction|debit).{0,90}\\b(?:without mfa|mfa not (?:enabled|used|required)|no mfa)\\b"
+      ],
+      "compliance_exemption_patterns": [
+        "\\b(?:payment|transaction|debit).{0,60}\\b(?:shall|must|will)\\s+not\\s+use\\s+(?:single[- ]factor|password[- ]only)\\b",
+        "\\b(?:single[- ]factor|password[- ]only)\\b.{0,60}\\b(?:shall|must|will)\\s+not\\s+use.{0,60}\\b(?:payment|transaction|debit)\\b",
+        "\\b(?:shall|must|will)\\s+not\\s+use\\s+(?:single[- ]factor|password[- ]only)\\b.{0,60}\\b(?:payment|transaction|debit)\\b",
+        "\\b(?:payment|transaction|debit).{0,60}\\b(?:mfa|multi[- ]factor authentication)\\s+(?:is\\s+)?(?:required|enabled|used|enforced)\\b"
+      ],
+      "statutory_rule": "Non-bank PSOs shall validate all payment transactions, including cash withdrawals, involving debit to an account conducted through electronic modes by multi-factor authentication, except where explicitly permitted or relaxed.",
+      "remediation_advice": "Require multi-factor authentication for electronic payment debits, including cash withdrawals, unless an applicable RBI instruction explicitly permits or relaxes it.",
+      "risk_level": "CRITICAL",
+      "source_url": "https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id=12715"
     }
   ]
 }

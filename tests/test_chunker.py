@@ -58,8 +58,8 @@ def test_gate_assertion_2_zero_table_truncation(docstore_path):
 def test_gate_assertion_3_metadata_completeness(docstore_path):
     """
     Gate Assertion 3 (Metadata Completeness):
-    Assert 100% of generated parent chunks possess non-null circular_name,
-    doc_category, section_clause, and page_number > 0.
+    Assert generated parent chunks have required metadata and do not invent
+    page references when verified original-PDF page maps are unavailable.
     """
     with open(docstore_path, "r", encoding="utf-8") as f:
         docstore = json.load(f)
@@ -74,14 +74,7 @@ def test_gate_assertion_3_metadata_completeness(docstore_path):
         assert item.get("section_clause") is not None and len(item["section_clause"]) > 0, (
             f"Missing section_clause in {parent_id}"
         )
-        # Genuine page provenance: PDF-based circulars have positive int pages; HTML gazettes have None (unknown)
-        doc_id = item.get("document_id")
+        # No document in the current registry has a verified PDF page-map
+        # sidecar, so all existing page claims must remain unknown/null.
         page_num = item.get("page_number")
-        if doc_id in ["RBI_KYC_2016", "RBI_CYBER_2024", "RBI_DL_2022"]:
-            assert isinstance(page_num, int) and page_num > 0, (
-                f"Invalid or missing PDF page_number in {parent_id}: {page_num}"
-            )
-        else:
-            assert page_num is None or page_num == "unknown" or (isinstance(page_num, int) and page_num > 0), (
-                f"Unexpected synthetic page_number in {parent_id}: {page_num}"
-            )
+        assert page_num is None, f"Unverified page number must remain null in {parent_id}: {page_num}"

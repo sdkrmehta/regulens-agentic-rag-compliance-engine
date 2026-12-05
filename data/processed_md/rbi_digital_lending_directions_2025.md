@@ -1,98 +1,52 @@
-<!-- DOCUMENT_METADATA: {"document_id": "RBI_DL_2025", "title": "Reserve Bank of India (Digital Lending) Directions, 2025", "circular_number": "RBI/2025-26/36", "date": "2025-05-08", "status": "ACTIVE"} -->
+<!-- DOCUMENT_METADATA: {"document_id":"RBI_DL_2025","title":"Reserve Bank of India (Digital Lending) Directions, 2025","circular_number":"RBI/2025-26/36","date":"2025-05-08","status":"ACTIVE","content_type":"reviewed_summary"} -->
 
 # Reserve Bank of India (Digital Lending) Directions, 2025
 
-**Notification No.:** RBI/2025-26/36 (DOR.STR.REC.19/21.07.001/2025-26)
-**Date of Issue:** May 08, 2025
-**Regulator:** Reserve Bank of India
-**Applicability:** All Commercial Banks, Primary (Urban) Co-operative Banks, State Co-operative Banks, District Central Co-operative Banks, Non-Banking Financial Companies (including Housing Finance Companies), All-India Financial Institutions (AIFIs), and their Lending Service Providers (LSPs) and Digital Lending Apps (DLAs).
+**Document type:** Reviewed summary of selected operative provisions; this is not a full-text transcription.
+**Notification:** RBI/2025-26/36, DOR.STR.REC.19/21.07.001/2025-26
+**Issued:** May 8, 2025
+**Official source:** [RBI notification](https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0)
+**Source checked:** November 14, 2026. Use the linked RBI publication for authoritative wording and the complete Directions and annexes.
 
----
+These Directions apply to digital lending activities of the regulated entities listed in Direction 3: commercial banks; primary urban co-operative banks, state co-operative banks and central co-operative banks; NBFCs including HFCs; and all-India financial institutions. The Directions came into force immediately except Direction 6, effective November 1, 2025, and Direction 17, effective June 15, 2025.
 
-## Chapter I: Preliminary & Applicability
+This file is a concise source-reviewed reference for retrieval. It must not be treated as a substitute for the official RBI publication when making a legal or compliance determination.
 
-### Clause 1. Short Title and Commencement
-(a) These Directions shall be called the Reserve Bank of India (Digital Lending) Directions, 2025.
-(b) These Directions consolidate, update, and supersede the Guidelines on Digital Lending dated September 02, 2022 (RBI/2022-23/111) and the Default Loss Guarantee (DLG) guidelines.
-(c) These Directions shall come into force with immediate effect from May 08, 2025.
+## Direction map
 
-### Clause 2. Scope of Application
-These Directions apply to digital lending extended by:
-1. All Commercial Banks (including Small Finance Banks, Payments Banks, and Regional Rural Banks);
-2. All Primary (Urban) Co-operative Banks, State Co-operative Banks, and District Central Co-operative Banks;
-3. All Non-Banking Financial Companies (NBFCs), including Housing Finance Companies (HFCs);
-4. All-India Financial Institutions (AIFIs);
-5. Lending Service Providers (LSPs) and Digital Lending Apps/Platforms (DLAs) engaged by Regulated Entities (REs).
+1. **Preamble:** Explains the regulatory purpose and background.
+2. **Short title and commencement:** Names the Directions and sets the staged commencement dates noted above.
+3. **Applicability:** Identifies the regulated entities covered.
+4. **Definitions:** Defines APR, DLG, digital lending, DLA and LSP for these Directions.
+5. **Due diligence for LSPs:** Requires RE due diligence, monitoring and continued responsibility for LSP conduct.
+6. **Multiple-lender arrangements:** Requires a fair digital view of matching offers, disclosure of unmatched lenders, consistent matching, documented mechanisms, and comparable offer details. Effective November 1, 2025.
+7. **Borrower creditworthiness:** Requires collection and audit retention of necessary economic-profile information, including age, occupation and income; credit limits cannot be increased automatically without an explicit borrower request that is evaluated and retained.
+8. **Borrower disclosures:** Requires the applicable KFS and delivery of digitally signed loan documents, website disclosures, and advance communication of recovery-agent details.
+9. **Disbursal, servicing and repayment:** Disbursal is generally to the borrower's bank account, subject to stated statutory/regulatory, co-lending and specific end-use exceptions. Repayment is directly to the RE without third-party pass-through accounts; the fund flow cannot be controlled by an LSP. LSP fees are paid by the RE. Cash recovery in delinquent loans is subject to same-day borrower-account crediting and the stated fee restrictions.
+10. **Cooling-off:** The borrower must be able to exit by paying principal and proportionate APR without penalty during a Board-determined initial period, “subject to the period so determined not being less than one day”. This minimum applies regardless of loan tenor. A reasonable one-time processing fee may be retained only if disclosed upfront in the KFS.
+11. **Grievance redressal:** The RE and borrower-facing LSP designate grievance officers, publish contact details and provide a complaint channel. The RE remains responsible; escalation follows the RBI mechanism described in the Directions.
+12. **Data collection and sharing:** Collection must be need-based and based on prior explicit consent with an audit trail. DLAs must desist from accessing phone resources such as files/media, contacts, call logs and telephony. One-time access to camera, microphone, location or another necessary facility is limited to onboarding/KYC and requires explicit consent. Borrowers must have the described consent, restriction, revocation and deletion options.
+13. **Data storage:** LSP storage of borrower personal information is limited to basic minimal operational data within the RE-LSP agreement. REs retain responsibility for privacy and security. Biometric data must not be stored or collected by the RE or LSP unless permitted by law. Data must be stored on servers in India; data processed outside India must be deleted there and brought back to India within 24 hours of processing.
+14. **Privacy policy:** REs and LSPs must maintain a public privacy policy compliant with applicable requirements and disclose relevant third parties.
+15. **Technology standards:** REs and LSPs must comply with RBI and other relevant cybersecurity requirements for digital lending.
+16. **Credit information reporting:** Lending through DLAs, irrespective of nature or tenor, must be reported to credit information companies under applicable law and RBI instructions; the Direction also addresses structured merchant-platform credit/deferred-payment products.
+17. **DLA reporting to RBI:** REs report their own and LSP DLAs through CIMS, keep the list updated and certify the specified information. The reporting requirement took effect June 15, 2025. RBI publication of submitted data does not itself mean RBI registration, authorisation or endorsement.
+18. **DLG provider eligibility:** DLG may be provided only by an LSP or another RE engaged as an LSP; an LSP provider must be a company under the Companies Act, 2013.
+19. **DLG due diligence:** Requires a Board-approved policy, independent credit underwriting, and adequate provider information, including the prescribed auditor-certified declaration.
+20. **DLG restrictions:** Prohibits DLG for the specified revolving credit/card products, specified trust-funded credit guarantee scheme loans, and NBFC-P2P facilitated loans.
+21. **DLG structure:** Requires an explicit legally enforceable contract stating the cover, form, invocation timeline and disclosure requirements.
+22. **DLG forms:** Permitted forms are cash with the RE, a scheduled commercial bank fixed deposit with lien in favour of the RE, or a bank guarantee in favour of the RE.
+23. **DLG cap:** Cover must not exceed 5% of the “total amount disbursed out of that loan portfolio at any given time”. The DLG set must be identifiable, measurable, sanctioned and fixed for the arrangement; the official annex illustrations explain calculation over time.
+24. **NPA recognition:** Classification and provisioning of individual loans remain the RE's responsibility despite DLG; invocation does not reduce borrower liability, and invoked DLG cannot be reinstated.
+25. **Regulatory capital:** Existing exposure and credit-risk-mitigation rules continue; an RE acting as DLG provider deducts the outstanding DLG amount from capital as specified.
+26. **Invocation and tenor:** DLG is invoked within a maximum overdue period of 120 days unless dues are made good earlier; agreement tenor cannot be shorter than the longest underlying loan tenor.
+27. **Disclosure:** LSPs publish the number and amount of covered portfolios monthly, no later than seven working days after month-end.
+28. **Exceptions:** The specified CGTMSE, CRGFTLIH, NCGTC, BIS, IMF and multilateral development bank guarantees are outside the DLG definition, as detailed in the Direction.
+29. **General provisions:** Sets additional treatment for specified card programmes and clarifies that compliant DLG arrangements are not treated as synthetic securitisation under the referenced rules; other applicable law remains in force.
+30. **Repeal:** Repeals the instructions in the circulars listed in Annex III, subject to the savings clause in the Direction.
 
-### Clause 3. Key Statutory Definitions
-(a) **Annual Percentage Rate (APR):** The effective annualised rate charged to the borrower of a digital loan, computed based on an all-inclusive cost structure including cost of funds, credit cost, operating cost, processing fees, verification charges, and maintenance fees, excluding contingent charges like penal charges and late payment fees.
-(b) **Cooling-off / Look-up Period:** The mandatory time window determined by the Board of the RE given to borrowers for exiting digital loans by paying the principal and proportionate APR without any penalty or foreclosure charge.
-(c) **Digital Lending:** A remote and automated lending process, largely utilizing digital technologies for customer acquisition, credit assessment, loan approval, disbursement, recovery, and associated customer service.
-(d) **Digital Lending Apps/Platforms (DLAs):** Mobile and web-based applications with user interfaces that facilitate digital lending services, including apps operated by REs as well as those operated by LSPs engaged by REs.
-(e) **Lending Service Provider (LSP):** An agent of an RE who carries out one or more lender functions in customer acquisition, underwriting support, pricing support, servicing, monitoring, or recovery on behalf of the RE in conformity with extant outsourcing guidelines.
-(f) **Default Loss Guarantee (DLG):** A contractual arrangement between an RE and an LSP or third party, whereby the guarantor compensates the RE for loss arising from loan defaults up to a pre-agreed percentage.
+## Authenticity and version notes
 
----
-
-## Chapter II: Customer Protection and Conduct Requirements
-
-### Clause 4. Loan Disbursal, Servicing and Repayment Mechanics
-4.1 REs shall ensure that all loan disbursals and repayments are executed directly between the bank account of the borrower and the bank account of the RE without any pass-through account or pool account of any third party.
-4.2 In no case shall loan disbursal or repayment be routed through a third-party pool account, including the collection accounts of LSPs or their DLAs.
-4.3 Any exception is strictly limited to disbursals covered exclusively under statutory/regulatory mandate, flow of funds between REs for co-lending, and disbursals for verified end-use directly to the end-beneficiary.
-
-### Clause 5. Prohibition on Direct Borrower Fee Deduction by LSPs
-5.1 REs shall ensure that any fees, commissions, or charges payable to LSPs are paid directly by the RE and are NOT charged or deducted by the LSP from the borrower directly.
-5.2 All penal charges levied for loan delay or default shall be based strictly on the outstanding amount and disclosed upfront on an annualized basis in the Key Fact Statement (KFS).
-5.3 REs and their LSPs shall not charge penal interest capitalized into the loan principal.
-
-### Clause 6. Disclosures and Standardized Key Fact Statement (KFS)
-6.1 REs shall provide a standardized Key Fact Statement (KFS) to every digital lending borrower before the execution of the loan agreement.
-6.2 The KFS shall prominently contain the Annual Percentage Rate (APR), recovery mechanism, details of the dedicated nodal grievance redressal officer, and the exact cooling-off / look-up period.
-6.3 Any fee, charge, or expense not explicitly disclosed in the KFS cannot be charged by the RE to the borrower at any stage of the loan tenor.
-6.4 Digitally signed copies of the KFS, sanction letter, terms and conditions, and privacy policies shall automatically flow to the borrower's registered email/SMS upon agreement execution.
-
-### Clause 7. Multi-Lender Product Aggregation and Transparent Display
-7.1 Where an LSP operates a platform aggregating loan offers from multiple REs, the LSP shall present an unbiased, uniform, and transparent digital view of all available loan offers to the borrower.
-7.2 The DLA shall clearly display the names of all partner REs participating in the evaluation, clearly distinguishing between matched and unmatched lenders, ensuring that the borrower can make an informed choice without algorithmic steering.
-
-### Clause 8. Cooling-Off and Look-Up Period
-8.1 A borrower shall be given an explicit, unconditional option to exit a digital loan by paying the principal and the proportionate APR without any penalty, foreclosure fee, or exit charge during the cooling-off period.
-8.2 The cooling-off period shall be determined by the Board of the RE, subject to the following statutory minimums:
-- **Tenor of 7 days or more:** The cooling-off period shall NOT be less than three (3) calendar days.
-- **Tenor of less than 7 days:** The cooling-off period shall NOT be less than one (1) calendar day.
-8.3 Prepayment after the expiry of the look-up period shall continue to be allowed without penalty on floating-rate loans as per extant RBI regulations.
-
-### Clause 9. Grievance Redressal and Nodal Officer Appointment
-9.1 REs and their LSPs shall appoint a dedicated Nodal Grievance Redressal Officer to handle FinTech and digital lending complaints.
-9.2 The contact details of the Nodal Officer shall be prominently published on the DLA, website, and within the KFS.
-9.3 If a borrower complaint is not resolved within thirty (30) days, the borrower may escalate the complaint to the Reserve Bank-Integrated Ombudsman Scheme (RB-IOS).
-
----
-
-## Chapter III: Technology and Data Requirements
-
-### Clause 10. Collection, Usage and Sharing of Borrower Data
-10.1 Data collection by DLAs must be need-based, minimal, and subject to prior, explicit, and audited consent from the borrower.
-10.2 **Strict Mobile Resource Access Prohibitions:** DLAs are explicitly prohibited from accessing mobile phone resources, including file and media storage, contact lists, phonebooks, call logs, and telephony functions.
-10.3 One-time access may be requested strictly for camera, microphone, or location, solely for customer onboarding and Video-based KYC (V-CIP) verification, with explicit informed consent.
-10.4 Borrowers must be provided with an explicit option to grant or deny consent, restrict third-party disclosures, revoke previously granted consent, and request the app to delete/forget their personal data.
-
-### Clause 11. Storage of Customer Data & Biometric Prohibition
-11.1 LSPs and DLAs shall not store borrower personal information except basic operational data (name, address, contact coordinates) required for service delivery.
-11.2 **Biometric Data Storage Prohibition:** REs shall ensure that no biometric data or raw fingerprint/facial templates are stored or collected on the servers or systems of DLAs or LSPs.
-11.3 **Data Localization:** All personal, transactional, and operational digital lending data must be stored exclusively on servers physically located within India.
-
-### Clause 12. Public Directory of Digital Lending Apps on CIMS
-12.1 REs shall report all active DLAs operated by the RE or engaged via partner LSPs through the RBI Centralised Information Management System (CIMS) portal.
-12.2 REs must ensure that every DLA offered to the public is validated against the RBI Public Directory of DLAs, preventing the circulation of unauthorized or predatory lending applications.
-
----
-
-## Chapter IV: Default Loss Guarantee (DLG) Framework
-
-### Clause 13. Default Loss Guarantee (DLG) Structure and 5% Portfolio Cap
-13.1 Any Default Loss Guarantee (DLG) or First Loss Default Guarantee (FLDG) entered into between an RE and an LSP or third party shall adhere strictly to a maximum ceiling of five percent (5%) of the total outstanding loan portfolio.
-13.2 DLG arrangements exceeding 5% of the portfolio are strictly prohibited and shall be treated as non-compliant synthetic securitization.
-13.3 Every DLG arrangement must be backed by a legally enforceable contract and secured exclusively through cash deposits with the RE, fixed deposits maintained with scheduled commercial banks with lien marked to the RE, or irrevocable bank guarantees.
-13.4 The eligibility and creditworthiness of the DLG provider must be audited by the RE at least once every financial year.
+- The official RBI page identifies this as RBI/2025-26/36, issued May 8, 2025, and lists Directions 1–30 plus Annexes I–III.
+- The 2022 Digital Lending Guidelines are expressly marked repealed on their [official RBI page](https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12382&Mode=0). Their three-day cooling-off threshold for loans with tenor of seven days or more is historical and does not apply as the 2025 Direction 10 rule.
+- This summary intentionally omits details that are not needed for the indexed reference. Consult the official source for complete provisions, annex tables and legal wording.

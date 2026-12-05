@@ -2,6 +2,7 @@
 
 import uuid
 import logging
+import re
 from typing import List, Dict, Any, Optional, Set, Tuple
 import numpy as np
 from qdrant_client import QdrantClient, models
@@ -9,23 +10,82 @@ from qdrant_client import QdrantClient, models
 from src.config import settings
 from src.schemas import CitedResponse
 from src.retrieval.vector_store import get_dense_model, get_qdrant_client
+from src.query_scope import parse_effective_date, resolve_historical_mode
 
 logger = logging.getLogger(__name__)
 
 _MODULE_QDRANT_DISABLED: bool = False
+CACHE_ISOLATION_SCHEMA_VERSION = 2
+
+
+def _has_valid_cache_scope(entry: Dict[str, Any], *, qdrant_payload: bool = False) -> bool:
+    """Reject incomplete or malformed cache scope metadata before comparing it.
+
+    In particular, ``bool("false")`` is True in Python. Coercing persisted values
+    would let a malformed historical flag collide with the opposite request scope.
+    """
+    entity_key = "extracted_entities" if qdrant_payload else "extracted_entities_set"
+    required = (
+        "query_type", entity_key, "category_filter", "entity_type", "effective_date",
+        "historical_mode", "corpus_version", "cache_isolation_schema_version",
+        "question", "response",
+    )
+    if any(key not in entry for key in required):
+        return False
+    if entry.get("cache_isolation_schema_version") != CACHE_ISOLATION_SCHEMA_VERSION:
+        return False
+    if not isinstance(entry.get("query_type"), str) or not isinstance(entry.get("corpus_version"), str):
+        return False
+    if not isinstance(entry.get("historical_mode"), bool):
+        return False
+    if not isinstance(entry.get("question"), str) or not isinstance(entry.get("response"), dict):
+        return False
+    entities = entry.get(entity_key)
+    if qdrant_payload:
+        if not isinstance(entities, list) or any(not isinstance(value, str) for value in entities):
+            return False
+    elif not isinstance(entities, set) or any(not isinstance(value, str) for value in entities):
+        return False
+    for key in ("category_filter", "entity_type", "effective_date"):
+        if entry.get(key) is not None and not isinstance(entry.get(key), str):
+            return False
+    return True
 
 REGULATORY_KEY_ENTITIES = [
     "high-risk", "medium-risk", "low-risk", "high risk", "low risk", "medium risk",
     "v-cip", "vcip", "cooling-off", "look-up", "kfs", "dla", "lsp",
     "cert-in", "cert in", "c-kyc", "ckyc", "ovd", "aadhaar", "pan", "lei",
-    "biometric", "foreclosure", "escrow", "direct disbursal"
+    "biometric", "foreclosure", "escrow", "direct disbursal", "dlg", "fldg",
+    "contact list", "contacts", "call log", "call logs", "phonebook", "pool account",
+    "one-time processing fee", "cooling off", "digital lending"
 ]
 
 
 def extract_regulatory_entities(text: str) -> List[str]:
-    """Extract recognized regulatory entities/risk modifiers from query text."""
+    """Extract stable regulatory concepts and material numeric constraints."""
     text_lower = text.lower()
-    return [ent for ent in REGULATORY_KEY_ENTITIES if ent in text_lower]
+    entities = set()
+    for entity in REGULATORY_KEY_ENTITIES:
+        pattern = re.compile(r"(?<!\w)" + re.escape(entity).replace(r"\ ", r"\s+") + r"(?!\w)")
+        if pattern.search(text_lower):
+            entities.add(entity.replace(" ", "-").lower())
+
+    number_words = {
+        "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+        "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+        "ten": "10",
+    }
+    number = r"(?:\d+(?:\.\d+)?|" + "|".join(number_words) + r")"
+    for match in re.finditer(rf"(?<!\w)({number})\s*(%|percent|per\s+cent)(?!\w)", text_lower):
+        value = number_words.get(match.group(1), match.group(1))
+        entities.add(f"amount:{value}%")
+    for match in re.finditer(rf"(?<!\w)({number})\s*[- ]?\s*(days?|hours?|years?|months?)\b", text_lower):
+        value = number_words.get(match.group(1), match.group(1))
+        unit = match.group(2).rstrip("s")
+        entities.add(f"duration:{value}-{unit}")
+    for year in re.findall(r"\b(?:19|20)\d{2}\b", text_lower):
+        entities.add(f"year:{year}")
+    return sorted(entities)
 
 
 class EntityScopedSemanticCache:
@@ -127,16 +187,23 @@ class EntityScopedSemanticCache:
         6. Historical Mode Guard: exact match on historical_mode.
         7. Corpus Version Guard: exact match on corpus_version.
         """
+        try:
+            parsed_effective_date = parse_effective_date(effective_date)
+        except ValueError:
+            self._misses += 1
+            return None
+        effective_date = parsed_effective_date.isoformat() if parsed_effective_date else None
         self.init_cache_collection(recreate=False)
         # Derive this dimension identically in API and standalone mode. Router
         # extraction can vary by model/version and must not create cache aliases.
         extracted_entities = extract_regulatory_entities(question)
         extracted_set = set(e.strip().lower() for e in extracted_entities)
 
+        norm_query_type = (query_type or "").strip().lower()
         norm_category = (category_filter or "").strip().upper() or None
         norm_entity = (entity_type or "").strip().lower() or None
-        norm_date = (effective_date or "").strip() or None
-        norm_hist = bool(historical_mode)
+        norm_date = effective_date
+        norm_hist = resolve_historical_mode(question, historical_mode)
         norm_corpus = str(corpus_version or "3.0").strip()
 
         # Generate query embedding vector (sub-millisecond when warmed)
@@ -156,17 +223,22 @@ class EntityScopedSemanticCache:
                 if points:
                     for hit in points:
                         payload = hit.payload or {}
+                        # Old cache rows did not contain all scope dimensions. Treat
+                        # them as unknown instead of interpreting missing fields as
+                        # today's unrestricted/default query scope.
+                        if not _has_valid_cache_scope(payload, qdrant_payload=True):
+                            continue
                         cached_query_type = payload.get("query_type", "")
                         cached_entities = set(e.strip().lower() for e in payload.get("extracted_entities", []))
                         cached_category = (payload.get("category_filter") or "").strip().upper() or None
                         cached_entity = (payload.get("entity_type") or "").strip().lower() or None
                         cached_date = (payload.get("effective_date") or "").strip() or None
-                        cached_hist = bool(payload.get("historical_mode", False))
+                        cached_hist = payload["historical_mode"]
                         cached_corpus = str(payload.get("corpus_version", "3.0")).strip()
 
                         # Multi-Dimensional Isolation Gate
                         if (
-                            cached_query_type == query_type
+                            cached_query_type == norm_query_type
                             and cached_entities == extracted_set
                             and cached_category == norm_category
                             and cached_entity == norm_entity
@@ -193,17 +265,19 @@ class EntityScopedSemanticCache:
         best_score = -1.0
 
         for key, entry in self._memory_cache.items():
+            if not _has_valid_cache_scope(entry):
+                continue
             entry_qtype = entry.get("query_type", "")
             entry_entities = entry.get("extracted_entities_set", set())
             entry_category = (entry.get("category_filter") or "").strip().upper() or None
             entry_entity = (entry.get("entity_type") or "").strip().lower() or None
             entry_date = (entry.get("effective_date") or "").strip() or None
-            entry_hist = bool(entry.get("historical_mode", False))
+            entry_hist = entry["historical_mode"]
             entry_corpus = str(entry.get("corpus_version", "3.0")).strip()
 
             # Multi-Dimensional Isolation Gate
             if (
-                entry_qtype != query_type
+                entry_qtype != norm_query_type
                 or entry_entities != extracted_set
                 or entry_category != norm_category
                 or entry_entity != norm_entity
@@ -251,6 +325,13 @@ class EntityScopedSemanticCache:
         2. len(citations) > 0 (Never cache zero-citation responses)
         3. all(c.verified for c in response.citations) (Zero unverified citations allowed)
         """
+        try:
+            parsed_effective_date = parse_effective_date(effective_date)
+        except ValueError:
+            self._rejections += 1
+            return False
+        effective_date = parsed_effective_date.isoformat() if parsed_effective_date else None
+
         # Eligibility Gate 1: Rejection of unverified responses
         if response.risk_level == "UNVERIFIED":
             self._rejections += 1
@@ -270,34 +351,36 @@ class EntityScopedSemanticCache:
 
         extracted_set = set(e.strip().lower() for e in extracted_entities)
 
+        norm_query_type = (query_type or "").strip().lower()
         norm_category = (category_filter or "").strip().upper() or None
         norm_entity = (entity_type or "").strip().lower() or None
-        norm_date = (effective_date or "").strip() or None
-        norm_hist = bool(historical_mode)
+        norm_date = effective_date
+        norm_hist = resolve_historical_mode(question, historical_mode)
         norm_corpus = str(corpus_version or "3.0").strip()
 
         self.init_cache_collection(recreate=False)
         vector, vector_np = self._get_embedding(question)
 
-        cache_key_seed = f"cache_{question.strip().lower()}_{query_type}_{norm_category}_{norm_entity}_{norm_date}_{norm_hist}_{norm_corpus}"
+        cache_key_seed = f"cache_v{CACHE_ISOLATION_SCHEMA_VERSION}_{question.strip().lower()}_{norm_query_type}_{norm_category}_{norm_entity}_{norm_date}_{norm_hist}_{norm_corpus}"
         point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, cache_key_seed))
 
         payload = {
             "question": question,
-            "query_type": query_type,
+            "query_type": norm_query_type,
             "extracted_entities": list(extracted_entities),
             "category_filter": norm_category,
             "entity_type": norm_entity,
             "effective_date": norm_date,
             "historical_mode": norm_hist,
             "corpus_version": norm_corpus,
+            "cache_isolation_schema_version": CACHE_ISOLATION_SCHEMA_VERSION,
             "response": response.model_dump(),
         }
 
         # Store in in-memory cache for fast sub-millisecond retrieval and offline fallback
         self._memory_cache[point_id] = {
             "question": question,
-            "query_type": query_type,
+            "query_type": norm_query_type,
             "extracted_entities_set": extracted_set,
             "vector_norm": vector_np,
             "category_filter": norm_category,
@@ -305,6 +388,7 @@ class EntityScopedSemanticCache:
             "effective_date": norm_date,
             "historical_mode": norm_hist,
             "corpus_version": norm_corpus,
+            "cache_isolation_schema_version": CACHE_ISOLATION_SCHEMA_VERSION,
             "response": response.model_dump(),
         }
 

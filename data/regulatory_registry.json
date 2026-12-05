@@ -26,12 +26,16 @@
       "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
       "source_type": "official_rbi_processed_markdown",
       "source_filepath": "data/processed_md/rbi_digital_lending_directions_2025.md",
-      "source_hash": "c1a4840cfca372c629ec639c28d631acdf0044f9382a26c47f5db00f1da16040",
+      "source_hash": "7d1cd355fcfe1e628dc871b5c68069f644accd19dca655d863dd034097543958",
       "downloaded_at": "2026-11-12T00:00:00Z",
-      "last_verified_at": "2026-11-12T20:25:00Z",
-      "notes": "Consolidated Digital Lending Directions 2025 formally repealing and subsuming the 2022 Digital Lending Guidelines (RBI/2022-23/111) and 2023 DLG circulars. Mandates 5% DLG portfolio cap, CIMS public DLA directory, multi-lender transparent view, direct bank account disbursal, upfront KFS, look-up cooling-off window (>=3 days for loans >=7 days, 1 day for <7 days without penalty), and strict prohibitions on DLA access to contacts, call logs, and media.",
+      "last_verified_at": "2026-11-14T04:48:25Z",
+      "notes": "Official RBI notification RBI/2025-26/36 dated May 8, 2025. The processed Markdown is a reviewed summary, not a full-text transcription; its identity and selected provisions were checked against the original official RBI publication on November 14, 2026. Direction 10 sets a Board-determined cooling-off period of at least one day for every loan tenor and permits a reasonable one-time processing fee if disclosed upfront in the KFS. Direction 12 addresses need-based data collection and prohibits access to phone resources including contacts and call logs. Direction 23 caps DLG at 5% of total amount disbursed out of the identified loan portfolio at any given time. RBI Directions 2025 list the repealed circulars in Annex III.",
       "source_hash_algorithm": "SHA-256",
-      "source_hash_scope": "processed_markdown_snapshot"
+      "source_hash_scope": "processed_markdown_snapshot",
+      "official_content_anchors": [
+        "subject to the period so determined not being less than one day",
+        "total amount disbursed out of that loan portfolio at any given time"
+      ]
     },
     {
       "document_id": "RBI_DL_2022",
@@ -51,6 +55,7 @@
       "amendment_date": null,
       "superseded_date": "2025-05-08",
       "document_status": "REPEALED",
+      "superseded_by_document_id": "RBI_DL_2025",
       "version": "1.0",
       "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12382&Mode=0",
       "source_type": "official_rbi_processed_markdown",
@@ -60,7 +65,10 @@
       "last_verified_at": "2026-11-12T20:25:00Z",
       "notes": "Historical regulatory circular. Formally repealed on May 8, 2025 by RBI (Digital Lending) Directions, 2025. Retained for historical audit and comparative analysis only. Must not participate in current active compliance queries.",
       "source_hash_algorithm": "SHA-256",
-      "source_hash_scope": "processed_markdown_snapshot"
+      "source_hash_scope": "processed_markdown_snapshot",
+      "official_content_anchors": [
+        "The period so determined shall not be less than three days for loans having tenor of seven days or more"
+      ]
     },
     {
       "document_id": "RBI_KYC_2016",
@@ -83,15 +91,20 @@
       "superseded_date": null,
       "document_status": "ACTIVE",
       "version": "Updated as on August 14, 2025",
-      "source_url": "https://www.rbi.org.in/commonman/Upload/English/Notification/PDFs/MD18KYCF6E92C82E1E1419D87323E3869BC9F13.pdf",
+      "source_url": "https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id=11566",
+      "official_pdf_url": "https://www.rbi.org.in/commonman/Upload/English/Notification/PDFs/MD18KYCF6E92C82E1E1419D87323E3869BC9F13.pdf",
       "source_type": "official_rbi_processed_markdown",
       "source_filepath": "data/processed_md/rbi_kyc_master_direction.md",
-      "source_hash": "b2a6fa2f41af0c130cbf693ee2a4c6b8b1d7b44aa040300dcff59effcf80ac93",
+      "source_hash": "4cd88ed7465da0107d18644c3ac52de9e150a98d2c3cb9593d1f7e84b59414c3",
       "downloaded_at": "2026-11-09T00:00:00Z",
-      "last_verified_at": "2026-11-12T20:25:00Z",
-      "notes": "Master Direction governing AML/CFT and Customer Due Diligence. Key provisions include Clause 38 periodic KYC update intervals (2 years for High Risk, 8 years for Medium Risk, 10 years for Low Risk); Sections 18 & 27 V-CIP technical requirements (live video session, liveness detection, geotagging within India, OTP/Aadhaar verification); PEP onboarding senior management approval; and Officially Valid Document (OVD) rules.",
+      "last_verified_at": "2026-11-14T04:48:25Z",
+      "notes": "Master Direction - Know Your Customer (KYC) Direction, 2016, updated on the official RBI page as of August 14, 2025. Paragraph 18 contains V-CIP requirements, including liveness checks, live GPS coordinates and date-time stamp, and security testing of infrastructure including end-to-end encryption capability. Paragraph 38 sets risk-based periodic KYC update intervals: at least 2 years for high-risk, 8 years for medium-risk, and 10 years for low-risk customers. The Direction does not specify AES-256 encryption or an India-only GPS condition.",
       "source_hash_algorithm": "SHA-256",
-      "source_hash_scope": "processed_markdown_snapshot"
+      "source_hash_scope": "processed_markdown_snapshot",
+      "official_content_anchors": [
+        "video recordings should contain the live GPS co-ordinates (geo-tagging)",
+        "once in every two years for high-risk customers"
+      ]
     },
     {
       "document_id": "RBI_CYBER_2024",
@@ -108,7 +121,7 @@
       "circular_number": "RBI/DPSS/2024-25/123 (CO.DPSS.OVRST.No.S447/06-26-002/2024-25)",
       "publication_date": "2024-07-30",
       "effective_date": "2024-07-30",
-      "amendment_date": "2024-07-30",
+      "amendment_date": null,
       "superseded_date": null,
       "document_status": "ACTIVE",
       "version": "1.0",
@@ -121,9 +134,14 @@
       "source_hash": "dd06506a83e3e6785695663c8a433f1a2bf69106615983e16c1cd5dad64aea04",
       "downloaded_at": "2026-11-09T00:00:00Z",
       "last_verified_at": "2026-11-12T20:25:00Z",
-      "notes": "Master Direction for PSOs prescribing baseline governance, risk management, and cybersecurity controls. Key mandates include Clause 14 mandatory 6-hour incident reporting to CERT-In and RBI; Board-approved Cyber Crisis Management Plan (CCMP); periodic VAPT audits; Multi-Factor Authentication (MFA) for digital payment access; and supply-chain / third-party vendor risk controls.",
+      "notes": "Master Directions on Cyber Resilience and Digital Payment Security Controls for non-bank PSOs, RBI/DPSS/2024-25/123 dated July 30, 2024. Paragraph 22(4) requires unusual incidents to be reported to RBI within six hours of detection and any cybersecurity incident to CERT-In. Paragraph 15(5) requires MFA for privileged-account use. Implementation is phased by PSO size under paragraph 3.",
       "source_hash_algorithm": "SHA-256",
-      "source_hash_scope": "processed_markdown_snapshot"
+      "source_hash_scope": "processed_markdown_snapshot",
+      "official_content_anchors": [
+        "The use of privileged accounts shall be with multi-factor authentication and tightly monitored",
+        "Unusual incidents like cyber-attacks, outage of critical system / infrastructure, internal fraud, settlement delay, etc., shall be reported to RBI in the Incident Reporting Format",
+        "within 6 hours of detection"
+      ]
     }
   ]
 }

@@ -1,10 +1,15 @@
 """Hybrid Vector Engine combining Dense (bge-small-en-v1.5) and Sparse (BM25) with Metadata Filtering."""
 
 import json
+import hashlib
 import logging
+import os
 import re
-from datetime import date
+import sys
+import threading
+import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Any, Optional, Tuple
 
@@ -12,6 +17,7 @@ from fastembed import TextEmbedding, SparseTextEmbedding
 from qdrant_client import QdrantClient, models
 
 from src.config import settings
+from src.query_scope import parse_effective_date, resolve_historical_mode
 from src.retrieval.reranker import FlashRankReranker
 
 logger = logging.getLogger(__name__)
@@ -20,26 +26,82 @@ logger = logging.getLogger(__name__)
 _DENSE_MODEL: Optional[TextEmbedding] = None
 _SPARSE_MODEL: Optional[SparseTextEmbedding] = None
 _PARENT_DOCSTORE: Optional[Dict[str, Dict[str, Any]]] = None
+_PARENT_DOCSTORE_PATH: Optional[str] = None
+_PARENT_DOCSTORE_MTIME_NS: Optional[int] = None
 _REGULATORY_REGISTRY_MAP: Optional[Dict[str, Dict[str, Any]]] = None
 _QDRANT_CLIENT: Optional[QdrantClient] = None
 _QDRANT_OFFLINE: bool = False
+_ATOMIC_REINDEX_LOCKS: Dict[str, threading.Lock] = {}
+_ATOMIC_REINDEX_LOCKS_GUARD = threading.Lock()
+_STALE_STAGING_GRACE_SECONDS = 24 * 60 * 60
+
+
+@contextmanager
+def _cross_process_reindex_lock(alias_name: str):
+    """Coordinate reindexers that share the mounted project data directory."""
+    lock_dir = Path(__file__).resolve().parents[2] / "data" / ".reindex_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_name = hashlib.sha256(alias_name.encode("utf-8")).hexdigest()[:24] + ".lock"
+    descriptor = os.open(lock_dir / lock_name, os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    try:
+        if os.fstat(descriptor).st_size == 0:
+            os.write(descriptor, b"\0")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        if sys.platform == "win32":
+            import msvcrt
+            deadline = time.monotonic() + 3600
+            while True:
+                try:
+                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out waiting for indexing lock '{alias_name}'.")
+                    time.sleep(0.1)
+        else:
+            import fcntl
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            acquired = True
+        yield
+    finally:
+        if acquired:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
 # Tracks whether Qdrant accepted a DATETIME index for effective_date.
 # Set to True after a successful DatetimeRange query; set to False on first
-# failure so subsequent queries skip Qdrant-level date filtering and rely on
-# the post-query string-comparison fallback that already exists in hybrid_search.
+# failure so subsequent point-in-time queries use a complete docstore scan,
+# avoiding top-k truncation before date filtering.
 _QDRANT_DATETIME_INDEX_SUPPORTED: Optional[bool] = None  # None = unknown, True/False = confirmed
 
 
 def _effective_date_allows(document_effective_date: Optional[str], as_of_date: Optional[str]) -> bool:
     """Fail closed for point-in-time queries when a document date is absent/invalid."""
-    if not as_of_date:
+    if as_of_date is None:
         return True
     try:
-        as_of = date.fromisoformat(str(as_of_date))
-        document_date = date.fromisoformat(str(document_effective_date))
+        as_of = parse_effective_date(as_of_date)
+        document_date = parse_effective_date(document_effective_date)
     except (TypeError, ValueError):
         return False
+    if as_of is None or document_date is None:
+        return False
     return document_date <= as_of
+
+
+def _verified_page_number(document_id: Optional[str], page_number: Any, source_text: str = "") -> Optional[int]:
+    """Return a page only when this source text is present on the authentic PDF page."""
+    if isinstance(page_number, bool) or not isinstance(page_number, int) or page_number <= 0:
+        return None
+    from src.agent.verifier import verified_page_for_source_text
+    return verified_page_for_source_text(document_id, source_text, page_number)
 
 
 def get_regulatory_registry_map() -> Dict[str, Dict[str, Any]]:
@@ -104,14 +166,18 @@ def get_sparse_model() -> SparseTextEmbedding:
 
 
 def get_parent_docstore(docstore_path: str = "data/parent_docstore.json") -> Dict[str, Dict[str, Any]]:
-    global _PARENT_DOCSTORE
-    if _PARENT_DOCSTORE is None:
-        path = Path(docstore_path)
+    global _PARENT_DOCSTORE, _PARENT_DOCSTORE_PATH, _PARENT_DOCSTORE_MTIME_NS
+    path = Path(docstore_path)
+    mtime_ns = path.stat().st_mtime_ns if path.exists() else None
+    if _PARENT_DOCSTORE is None or _PARENT_DOCSTORE_PATH != str(path) or _PARENT_DOCSTORE_MTIME_NS != mtime_ns:
         if path.exists():
-            with open(path, "r", encoding="utf-8") as f:
-                _PARENT_DOCSTORE = json.load(f)
+            with open(path, "r", encoding="utf-8-sig") as f:
+                loaded = json.load(f)
         else:
-            _PARENT_DOCSTORE = {}
+            loaded = {}
+        _PARENT_DOCSTORE = loaded
+        _PARENT_DOCSTORE_PATH = str(path)
+        _PARENT_DOCSTORE_MTIME_NS = mtime_ns
     return _PARENT_DOCSTORE
 
 
@@ -181,6 +247,23 @@ class RBIHybridVectorStore:
             return next((a.collection_name for a in aliases if a.alias_name == alias_name), None)
         except Exception:
             return None
+
+    def refresh_active_collection(self) -> str:
+        """Resolve the production alias on every operation without stale fallback.
+
+        If alias listing fails, use the alias name itself. Qdrant will resolve it
+        server-side or fail; silently selecting the old physical collection could
+        serve stale data after an external promotion.
+        """
+        try:
+            aliases = self.client.get_collection_aliases().aliases
+        except Exception as exc:
+            logger.warning("Could not list Qdrant aliases; retaining alias name for server-side resolution: %s", exc)
+            self.collection_name = self._active_alias
+            return self.collection_name
+        active_target = next((a.collection_name for a in aliases if a.alias_name == self._active_alias), None)
+        self.collection_name = self._active_alias if active_target else self._production_collection
+        return self.collection_name
 
     def init_collection(self, collection_name: Optional[str] = None, recreate: bool = False):
         """Create collection with dual named vector spaces and payload indexes.
@@ -257,21 +340,14 @@ class RBIHybridVectorStore:
         return dense_vectors, sparse_vectors
 
     def _count_points_exact(self, collection_name: str) -> int:
-        """Return the exact point count for a collection using Qdrant's count API.
-
-        Uses ``exact=True`` to bypass Qdrant's approximate/eventually-consistent
-        estimate returned by ``get_collection().points_count``.  Falls back to the
-        estimate on older Qdrant versions that lack the count endpoint.
-        """
+        """Return a verified exact count; never substitute a stale estimate."""
         try:
             result = self.client.count(collection_name=collection_name, exact=True)
             return result.count
-        except Exception:
-            try:
-                col_info = self.client.get_collection(collection_name)
-                return col_info.points_count or 0
-            except Exception:
-                return 0
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not verify exact Qdrant point count for '{collection_name}'."
+            ) from exc
 
     def index_child_chunks(
         self,
@@ -311,7 +387,9 @@ class RBIHybridVectorStore:
                             "source_location": c.get("source_location", ""),
                             "page_number": c.get("page_number"),
                             "document_status": c.get("document_status", "ACTIVE"),
-                            "effective_date": c.get("effective_date", ""),
+                            # Qdrant's DATETIME index must receive an ISO date or
+                            # null; an empty string is malformed metadata.
+                            "effective_date": c.get("effective_date") or None,
                             "document_version": c.get("document_version", "1.0"),
                             "has_table": c.get("has_table", False),
                             "child_index": c.get("child_index", 0),
@@ -319,7 +397,7 @@ class RBIHybridVectorStore:
                     )
                 )
 
-            self.client.upsert(collection_name=col, points=points)
+            self.client.upsert(collection_name=col, points=points, wait=True)
             print(f"Upserted points {i + 1} to {min(i + batch_size, total_chunks)} / {total_chunks}")
 
         print(f"[SUCCESS] Completed indexing of {total_chunks} chunks into '{col}'.")
@@ -330,6 +408,35 @@ class RBIHybridVectorStore:
         batch_size: int = 64,
         target_collection: Optional[str] = None,
         on_success: Optional[callable] = None,
+        on_rollback: Optional[callable] = None,
+    ) -> bool:
+        """Serialize reindex calls targeting the same production alias in-process."""
+        requested_collection = target_collection or self._production_collection
+        base_collection = (
+            self._production_collection
+            if requested_collection in {self._production_collection, self._active_alias}
+            else requested_collection
+        )
+        alias_name = f"{base_collection}_active"
+        with _ATOMIC_REINDEX_LOCKS_GUARD:
+            lock = _ATOMIC_REINDEX_LOCKS.setdefault(alias_name, threading.Lock())
+        with lock:
+            with _cross_process_reindex_lock(alias_name):
+                return self._atomic_reindex_locked(
+                    child_chunks=child_chunks,
+                    batch_size=batch_size,
+                    target_collection=target_collection,
+                    on_success=on_success,
+                    on_rollback=on_rollback,
+                )
+
+    def _atomic_reindex_locked(
+        self,
+        child_chunks: List[Dict[str, Any]],
+        batch_size: int = 64,
+        target_collection: Optional[str] = None,
+        on_success: Optional[callable] = None,
+        on_rollback: Optional[callable] = None,
     ) -> bool:
         """Genuinely atomic re-indexing with rollback protection.
 
@@ -342,16 +449,16 @@ class RBIHybridVectorStore:
 
         Phases
         ------
-        1. Create an isolated staging collection ``{col}_staging_{timestamp}``.
+        1. Create an isolated uniquely named staging collection.
         2. Embed and index all child chunks into staging in batches.
         3. Verify staging point count with ``exact=True`` (not the eventually-
            consistent ``points_count`` estimate).  Raise if count mismatches.
-        4. **Atomic alias swap**: update the ``{col}_alias`` alias to point at the
-           new staging collection, then rename staging → production name.
-           Falls back to scroll-copy when aliases are unavailable.
+        4. **Atomic alias swap**: update the configured active alias to point at
+           the verified staging collection, retaining the previous target for rollback.
         5. Call the optional ``on_success`` callback (e.g. persist the docstore).
-        6. ``finally``: clean up the staging collection.  Production is never
-           touched in the ``except`` / ``finally`` paths.
+        6. Clean up only this run's staging collection after confirming it is not
+           an active alias target. Unknown staging collections are not swept,
+           because they may belong to a concurrent or recoverable index run.
 
         Parameters
         ----------
@@ -360,28 +467,79 @@ class RBIHybridVectorStore:
         batch_size:
             Embedding and upsert batch size.
         target_collection:
-            Override the production collection name (defaults to
-            ``self.collection_name``).
+            Override the production collection namespace. A configured physical
+            name or its active alias resolves to the configured production alias.
         on_success:
             Zero-argument callable executed **only** after the index swap is
             confirmed.  Use this to persist the parent docstore so the disk
             file and Qdrant are always in sync.
+        on_rollback:
+            Compensation for persistence that partially committed before raising.
+            If it is absent or fails, the promoted collection is retained for
+            recovery rather than switching to an unknown docstore state.
         """
-        import time
-        col = target_collection or self.collection_name
-        staging_col = f"{col}_staging_{int(time.time())}"
+        import uuid
+        requested_collection = target_collection or self._production_collection
+        # Callers historically pass either the configured physical collection
+        # or its active alias. Normalize those to one namespace; a custom target
+        # gets its own alias so test/maintenance reindexes cannot promote into
+        # the configured production alias accidentally.
+        production_collection = (
+            self._production_collection
+            if requested_collection in {self._production_collection, self._active_alias}
+            else requested_collection
+        )
+        alias_name = f"{production_collection}_active"
+        staging_col = f"{production_collection}_staging_{int(time.time())}_{uuid.uuid4().hex}"
+        original_collection_name = self.collection_name
+        update_instance_alias = production_collection == self._production_collection
         staging_created = False
         expected_count = len(child_chunks)
-        alias_name = f"{self._production_collection}_active"
-        previous_target = self._alias_target(alias_name)
-        if previous_target is None and self.client.collection_exists(self._production_collection):
-            previous_target = self._production_collection
+        if expected_count == 0:
+            raise ValueError("Refusing to promote an empty Qdrant corpus.")
+        # For destructive alias actions, distinguish an absent alias from an
+        # unreadable alias registry. An unreadable registry must stop promotion.
+        aliases_before = self.client.get_collection_aliases().aliases
+        previous_alias_target = next(
+            (a.collection_name for a in aliases_before if a.alias_name == alias_name), None
+        )
+        previous_target = previous_alias_target
+        if previous_target is None and self.client.collection_exists(production_collection):
+            previous_target = production_collection
+
+        def restore_previous_alias():
+            current_aliases = self.client.get_collection_aliases().aliases
+            current_target = next(
+                (a.collection_name for a in current_aliases if a.alias_name == alias_name), None
+            )
+            restore_actions = []
+            if current_target is not None:
+                restore_actions.append(models.DeleteAlias(alias_name=alias_name))
+            if previous_alias_target is not None:
+                restore_actions.append(models.CreateAlias(
+                    collection_name=previous_alias_target, alias_name=alias_name
+                ))
+            elif previous_target is not None:
+                # Migrate an existing physical production collection to the
+                # active alias when rolling back the first-ever promotion.
+                restore_actions.append(models.CreateAlias(
+                    collection_name=previous_target, alias_name=alias_name
+                ))
+            if restore_actions:
+                self.client.update_collection_aliases(change_aliases_operations=restore_actions)
+            self.collection_name = (
+                alias_name if update_instance_alias and previous_target
+                else production_collection if update_instance_alias
+                else original_collection_name
+            )
 
         try:
             # ── Phase 1: create staging ──────────────────────────────────────
             print(f"[ATOMIC INDEXING] Creating isolated staging collection '{staging_col}'...")
-            self.init_collection(collection_name=staging_col, recreate=True)
+            # Mark it before initialization because collection creation may
+            # succeed and a later payload-index step may fail.
             staging_created = True
+            self.init_collection(collection_name=staging_col, recreate=True)
 
             # ── Phase 2: index into staging ──────────────────────────────────
             self.index_child_chunks(
@@ -394,71 +552,150 @@ class RBIHybridVectorStore:
             # Qdrant's points_count is an approximate/stale estimate; use the
             # count API with exact=True to get a guaranteed accurate number.
             actual_count = self._count_points_exact(staging_col)
-            if actual_count < expected_count:
+            if actual_count != expected_count:
                 raise RuntimeError(
                     f"[ATOMIC INDEXING] Staging verification FAILED: "
                     f"expected {expected_count} points, found {actual_count}. "
-                    f"Production collection '{col}' is preserved intact."
+                    f"Production collection '{production_collection}' is preserved intact."
                 )
             print(
                 f"[ATOMIC INDEXING] Staging verified: {actual_count}/{expected_count} "
                 f"points confirmed in '{staging_col}'."
             )
 
+            # Detect a promotion by another process while this corpus was being
+            # indexed. Never roll its completed promotion back to our stale view.
+            aliases_now = self.client.get_collection_aliases().aliases
+            current_alias_target = next(
+                (a.collection_name for a in aliases_now if a.alias_name == alias_name), None
+            )
+            if current_alias_target != previous_alias_target:
+                raise RuntimeError(
+                    f"Active alias '{alias_name}' changed during staging; refusing to overwrite "
+                    "the concurrent promotion."
+                )
+
             # Qdrant updates aliases atomically server-side. Keep the old concrete
             # collection intact; never recreate or copy over production in place.
             alias_actions = []
-            if self._alias_target(alias_name) is not None:
+            if current_alias_target is not None:
                 alias_actions.append(models.DeleteAlias(alias_name=alias_name))
             alias_actions.append(models.CreateAlias(collection_name=staging_col, alias_name=alias_name))
-            self.client.update_collection_aliases(change_aliases_operations=alias_actions)
-            self.collection_name = alias_name
-            if self._count_points_exact(alias_name) != expected_count:
-                rollback = [models.DeleteAlias(alias_name=alias_name)]
-                if previous_target:
-                    rollback.append(models.CreateAlias(collection_name=previous_target, alias_name=alias_name))
-                self.client.update_collection_aliases(change_aliases_operations=rollback)
-                self.collection_name = alias_name if previous_target else self._production_collection
-                raise RuntimeError("Promoted alias point count does not match verified staging count")
+            try:
+                self.client.update_collection_aliases(change_aliases_operations=alias_actions)
+                if update_instance_alias:
+                    self.collection_name = alias_name
+                promoted_count = self._count_points_exact(alias_name)
+                if promoted_count != expected_count:
+                    raise RuntimeError(
+                        f"Promoted alias point count mismatch: expected {expected_count}, found {promoted_count}"
+                    )
+            except Exception as promotion_err:
+                try:
+                    restore_previous_alias()
+                except Exception as rollback_err:
+                    # Never delete staging while its alias target is uncertain.
+                    logger.critical(
+                        "Alias promotion failed and rollback could not be confirmed; "
+                        "production/staging collections are retained: %s",
+                        rollback_err,
+                    )
+                    raise RuntimeError(
+                        f"Promotion failed ({promotion_err}); rollback also failed ({rollback_err}); "
+                        "all collections retained for recovery."
+                    ) from promotion_err
+                raise RuntimeError(f"Promotion failed; prior alias target restored: {promotion_err}") from promotion_err
 
             # ── Phase 5: post-success callback (e.g. persist docstore) ───────
             if on_success is not None:
                 try:
                     on_success()
                 except Exception as cb_err:
-                    rollback = []
-                    rollback.append(models.DeleteAlias(alias_name=alias_name))
-                    if previous_target:
-                        rollback.append(models.CreateAlias(collection_name=previous_target, alias_name=alias_name))
-                    self.client.update_collection_aliases(change_aliases_operations=rollback)
-                    self.collection_name = alias_name if previous_target else self._production_collection
+                    compensation_succeeded = False
+                    if on_rollback is not None:
+                        try:
+                            on_rollback()
+                            compensation_succeeded = True
+                        except Exception as compensation_err:
+                            logger.critical(
+                                "Parent docstore compensation failed after persistence error: %s",
+                                compensation_err,
+                            )
+                    if not compensation_succeeded:
+                        # The disk docstore may now be partially written. Keep
+                        # the newly promoted corpus and both physical collections
+                        # available for recovery; switching back to the old alias
+                        # could pair it with an unknown docstore state.
+                        raise RuntimeError(
+                            f"Docstore persistence failed ({cb_err}) and compensation "
+                            "was unavailable or failed; promoted collection retained for recovery."
+                        ) from cb_err
+                    try:
+                        restore_previous_alias()
+                    except Exception as rollback_err:
+                        logger.critical(
+                            "Docstore persistence failed and alias rollback could not be confirmed; "
+                            "all collections retained: %s", rollback_err,
+                        )
+                        raise RuntimeError(
+                            f"Docstore persistence failed ({cb_err}); alias rollback also failed "
+                            f"({rollback_err}); manual recovery is required."
+                        ) from cb_err
                     raise RuntimeError(f"Docstore persistence failed; alias promotion rolled back: {cb_err}") from cb_err
 
             print(
-                f"[ATOMIC INDEXING SUCCESS] {expected_count} chunks live in production '{col}'."
+                f"[ATOMIC INDEXING SUCCESS] {expected_count} chunks live in production '{production_collection}'."
             )
+            # The cross-process lock means no cooperating indexer is currently
+            # using this namespace. Prune only explicitly timestamped staging
+            # collections older than the recovery grace period, and never the
+            # alias target. Unknown/legacy names are left untouched.
+            try:
+                collections = self.client.get_collections().collections
+                aliases = self.client.get_collection_aliases().aliases
+                active_target = next(
+                    (item.collection_name for item in aliases if item.alias_name == alias_name), None
+                )
+                stale_before = int(time.time()) - _STALE_STAGING_GRACE_SECONDS
+                staging_prefix = f"{production_collection}_staging_"
+                for collection in collections:
+                    name = collection.name
+                    if not name.startswith(staging_prefix) or name == active_target:
+                        continue
+                    timestamp_token = name[len(staging_prefix):].split("_", 1)[0]
+                    if timestamp_token.isdecimal() and int(timestamp_token) < stale_before:
+                        self.client.delete_collection(name)
+            except Exception as cleanup_err:
+                logger.warning("Could not prune confirmed stale staging collections: %s", cleanup_err)
             return True
 
         except Exception as e:
             logger.error(
                 f"[ATOMIC INDEXING FAILED] {e}. "
-                f"Production collection '{col}' preserved (staging cleanup follows)."
+                f"Production collection '{production_collection}' preserved (staging cleanup follows)."
             )
             raise
 
         finally:
             # Clean up staging.  At this point either:
-            # - success: staging data has been fully copied to production.
+            # - success: the active alias points at this staging collection.
             # - failure before swap: production was never modified.
             # - failure during swap: logged above with recovery instructions.
-            if staging_created and self._alias_target(alias_name) != staging_col:
+            if staging_created:
                 try:
-                    self.client.delete_collection(staging_col)
-                    logger.debug(f"[ATOMIC INDEXING] Staging collection '{staging_col}' cleaned up.")
+                    # Alias lookup failure is not evidence that the collection is
+                    # inactive. Retain staging unless Qdrant confirms it is not live.
+                    aliases = self.client.get_collection_aliases().aliases
+                    active_target = next((a.collection_name for a in aliases if a.alias_name == alias_name), None)
+                    if active_target != staging_col and self.client.collection_exists(staging_col):
+                        self.client.delete_collection(staging_col)
+                        logger.debug(f"[ATOMIC INDEXING] Staging collection '{staging_col}' cleaned up.")
+                    elif active_target == staging_col:
+                        logger.info("Retaining active promoted collection '%s'.", staging_col)
                 except Exception as del_err:
                     logger.warning(
-                        f"[ATOMIC INDEXING] Could not delete staging collection "
-                        f"'{staging_col}': {del_err}. Delete it manually."
+                        f"[ATOMIC INDEXING] Could not confirm staging collection "
+                        f"'{staging_col}' is inactive; retaining it: {del_err}."
                     )
 
 
@@ -477,6 +714,13 @@ class RBIHybridVectorStore:
         """Fallback in-memory scoring over parent docstore when Qdrant is offline or yields 0 hits."""
         if reg_map is None:
             reg_map = get_regulatory_registry_map()
+        historical_mode = resolve_historical_mode(query, historical_mode)
+        try:
+            parsed_as_of = parse_effective_date(effective_date)
+        except ValueError:
+            logger.warning("Rejecting invalid point-in-time date %r", effective_date)
+            return []
+        effective_date = parsed_as_of.isoformat() if parsed_as_of else None
 
         stopwords = {
             'what', 'is', 'the', 'in', 'a', 'under', 'for', 'and', 'are', 'with', 'that',
@@ -571,6 +815,9 @@ class RBIHybridVectorStore:
 
             if score > 0:
                 doc_copy = dict(p_doc)
+                doc_copy["page_number"] = _verified_page_number(
+                    doc_id, p_doc.get("page_number"), p_doc.get("text", "")
+                )
                 doc_copy["rrf_score"] = float(score)
                 scored_parents.append(doc_copy)
 
@@ -598,11 +845,38 @@ class RBIHybridVectorStore:
         - entity_type: filter by applicable regulated entity type (e.g. Commercial Banks, NBFCs, PSOs, LSPs)
         - effective_date: point-in-time applicability filter (regulation effective_date <= query effective_date)
         """
-        dense_vec, sparse_vec = self.embed_texts([query])
-        dense_q = dense_vec[0]
-        sparse_q = sparse_vec[0]
+        global _QDRANT_OFFLINE, _QDRANT_DATETIME_INDEX_SUPPORTED
+        historical_mode = resolve_historical_mode(query, historical_mode)
+        try:
+            parsed_as_of = parse_effective_date(effective_date)
+        except ValueError:
+            logger.warning("Rejecting invalid point-in-time date %r", effective_date)
+            return []
+        effective_date = parsed_as_of.isoformat() if parsed_as_of else None
 
         reg_map = get_regulatory_registry_map()
+        if effective_date and (
+            _QDRANT_DATETIME_INDEX_SUPPORTED is False
+            or not hasattr(models, "DatetimeRange")
+        ):
+            self.docstore = get_parent_docstore()
+            return self._search_docstore(
+                query=query,
+                doc_category=doc_category,
+                document_status=document_status,
+                historical_mode=historical_mode,
+                regulator=regulator,
+                entity_type=entity_type,
+                effective_date=effective_date,
+                top_k=top_k,
+                reg_map=reg_map,
+            )
+
+        self.refresh_active_collection()
+        dense_vec, sparse_vec = self.embed_texts([query])
+        self.docstore = get_parent_docstore()
+        dense_q = dense_vec[0]
+        sparse_q = sparse_vec[0]
 
         filter_conditions = []
         if doc_category:
@@ -656,12 +930,9 @@ class RBIHybridVectorStore:
                 )
             )
 
-        # Qdrant-level effective_date filtering (DATETIME index).
-        # On first use the result is probed; if Qdrant rejects DatetimeRange
-        # (e.g. index fell back to KEYWORD), we set the flag to False and from
-        # then on rely exclusively on the post-query string-comparison filter at
-        # line ~640.  A module-level flag avoids repeated failed attempts.
-        global _QDRANT_OFFLINE, _QDRANT_DATETIME_INDEX_SUPPORTED
+        # Qdrant-level effective_date filtering (DATETIME index). On first use
+        # the result is probed; an unsupported range falls back to a full
+        # docstore scan rather than filtering a truncated unfiltered top-k set.
         _effective_date_filter_added = False
         if effective_date and _QDRANT_DATETIME_INDEX_SUPPORTED is not False:
             try:
@@ -707,29 +978,20 @@ class RBIHybridVectorStore:
                 ):
                     logger.warning(
                         "Qdrant rejected DatetimeRange filter — effective_date index is KEYWORD. "
-                        "Disabling Qdrant-level date filtering; post-query string comparison will apply."
+                        "Disabling Qdrant date filtering; using a full docstore applicability scan."
                     )
                     _QDRANT_DATETIME_INDEX_SUPPORTED = False
-                    # Retry without the date filter condition
-                    filter_conditions_no_date = [
-                        fc for fc in filter_conditions
-                        if not (hasattr(fc, "key") and fc.key == "effective_date")
-                    ]
-                    query_filter_no_date = models.Filter(must=filter_conditions_no_date) if filter_conditions_no_date else None
-                    try:
-                        results = self.client.query_points(
-                            collection_name=self.collection_name,
-                            prefetch=[
-                                models.Prefetch(query=dense_q, using="dense", limit=top_k, filter=query_filter_no_date),
-                                models.Prefetch(query=sparse_q, using="bm25", limit=top_k, filter=query_filter_no_date),
-                            ],
-                            query=models.FusionQuery(fusion=models.Fusion.RRF),
-                            limit=top_k,
-                            with_payload=True
-                        )
-                    except Exception as retry_e:
-                        _QDRANT_OFFLINE = True
-                        logger.warning(f"Qdrant retry also failed: {retry_e}. Falling back to docstore.")
+                    return self._search_docstore(
+                        query=query,
+                        doc_category=doc_category,
+                        document_status=document_status,
+                        historical_mode=historical_mode,
+                        regulator=regulator,
+                        entity_type=entity_type,
+                        effective_date=effective_date,
+                        top_k=top_k,
+                        reg_map=reg_map,
+                    )
                 else:
                     _QDRANT_OFFLINE = True
                     logger.warning(f"Qdrant query_points unavailable: {e}. Executing fallback search on parent docstore.")
@@ -792,6 +1054,9 @@ class RBIHybridVectorStore:
             if parent_id not in deduped_parents:
                 if parent_entry:
                     doc_copy = dict(parent_entry)
+                    doc_copy["page_number"] = _verified_page_number(
+                        doc_id, doc_copy.get("page_number"), doc_copy.get("text", "")
+                    )
                     doc_copy["rrf_score"] = score
                     doc_copy["matched_child_id"] = payload.get("child_id")
                     if not doc_copy.get("document_id") and doc_id:
@@ -807,7 +1072,9 @@ class RBIHybridVectorStore:
                         "doc_category": payload.get("doc_category", ""),
                         "section_clause": payload.get("section_clause", ""),
                         "source_location": payload.get("source_location", ""),
-                        "page_number": payload.get("page_number"),
+                        "page_number": _verified_page_number(
+                            doc_id, payload.get("page_number"), payload.get("text", "")
+                        ),
                         "document_status": payload.get("document_status", "ACTIVE"),
                         "effective_date": payload.get("effective_date", ""),
                         "has_table": payload.get("has_table", False),

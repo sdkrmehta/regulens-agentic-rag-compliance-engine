@@ -10,7 +10,7 @@ BANKING_GLOSSARY = {
     "PEP": "Politically Exposed Person (Foreign or domestic prominent public officials requiring senior management approval and enhanced due diligence)",
     "CDD": "Customer Due Diligence (Identifying and verifying the customer and beneficial owner using Officially Valid Documents)",
     "OVD": "Officially Valid Document (Passport, Driving Licence, Voter ID, Proof of possession of Aadhaar, NREGA job card, NPR letter)",
-    "CERT-In": "Indian Computer Emergency Response Team (National nodal agency for incident response with mandatory 6-hour incident reporting window)",
+    "CERT-In": "Indian Computer Emergency Response Team (India's national agency for responding to computer security incidents)",
     "DL": "Digital Lending",
     "KYC": "Know Your Customer",
     "FLDG": "First Loss Default Guarantee (Default Loss Guarantee arrangements between REs and LSPs)",
@@ -52,7 +52,7 @@ GENERATOR_SYSTEM_PROMPT = """You are an authoritative Senior RBI Regulatory Comp
 Answer the user's question with uncompromising precision grounded EXCLUSIVELY in the provided graded RBI Master Directions.
 
 Strict Requirements:
-1. Every legal statement or numerical requirement (e.g., 2-year update, 6-hour reporting, cooling-off period) must be directly backed by the provided text.
+1. Every legal statement, deadline, or numerical requirement must be directly backed by the provided text.
 2. For every key statutory fact cited, extract a verbatim 10-25 word continuous substring from the source parent chunk in `verbatim_quote`.
 3. Fill `circular_name`, `section_clause`, and `page_number` accurately from the source chunk metadata.
 4. Assign an accurate `risk_level`: "LOW", "MEDIUM", "HIGH", or "INFO" based on regulatory severity.
@@ -62,7 +62,7 @@ Strict Requirements:
 CLAUSE_DECOMPOSER_PROMPT = """You are a Fintech Legal Contract Specialist.
 Analyze the provided contract clause or loan agreement text.
 Decompose the text into 1 to 5 distinct, atomic legal/operational obligations.
-For example, separate a single complex sentence containing (a) contact book access permission, (b) 1-day cooling-off window, and (c) 5% prepayment penalty into 3 separate audit items.
+For example, separate a single complex sentence containing (a) mobile contact access, (b) a cooling-off period, and (c) an exit charge into distinct audit items.
 Return the atomic obligations clearly.
 """
 

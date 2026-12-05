@@ -1,5 +1,6 @@
 # Agentic RAG & Financial Compliance Engine - Core Dependencies
 docling
+pypdf==7.0.1
 qdrant-client
 fastembed
 flashrank
@@ -12,7 +13,7 @@ pydantic-settings
 fastapi
 uvicorn[standard]
 streamlit
-ragas
+ragas==0.2.15
 langfuse
 httpx
 pytest

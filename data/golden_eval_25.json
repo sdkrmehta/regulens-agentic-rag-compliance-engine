@@ -3,7 +3,7 @@
     "question_id": "Q01",
     "tier": "Tier A",
     "question": "Within how many hours must an authorized Payment System Operator report a cyber security incident to CERT-In and RBI?",
-    "ground_truth": "The PSO shall report unusual cyber incidents including cyber attacks and outages to RBI and CERT-In within 6 hours of detection.",
+    "ground_truth": "Unusual incidents such as cyber-attacks or critical outages must be reported to RBI in the Incident Reporting Format within six hours of detection. Any cybersecurity incident must also be reported to CERT-In; paragraph 22(4) does not state the same six-hour deadline for CERT-In reporting.",
     "expected_circular": "RBI Cyber Resilience and Payment Security Directions",
     "expected_clause": "22. Incident Response",
     "category": "CYBER_RESILIENCE"
@@ -11,10 +11,10 @@
   {
     "question_id": "Q02",
     "tier": "Tier A",
-    "question": "What is the minimum cooling-off period for digital loans having a tenor of seven days or more under Digital Lending Directions?",
-    "ground_truth": "The cooling off/look-up period determined by the Board of the RE shall not be less than three days for loans having tenor of seven days or more, and one day for loans having tenor of less than seven days.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "8. Cooling off/look-up period",
+    "question": "What is the minimum cooling-off period for a digital loan under the RBI Digital Lending Directions, 2025?",
+    "ground_truth": "The cooling-off period determined by the Board of the regulated entity must not be less than one day, regardless of loan tenor. A reasonable one-time processing fee may be retained if disclosed upfront.",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 10: Cooling-off period",
     "category": "DIGITAL_LENDING"
   },
   {
@@ -31,17 +31,17 @@
     "tier": "Tier A",
     "question": "What is the definition of Annual Percentage Rate (APR) under Digital Lending Guidelines?",
     "ground_truth": "APR is the effective annualised rate charged to the borrower of a digital loan, representing the all-inclusive cost of digital credit including all fees and charges.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "2. Definitions",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 4: Definitions (APR)",
     "category": "DIGITAL_LENDING"
   },
   {
     "question_id": "Q05",
     "tier": "Tier A",
     "question": "Can digital lending loan disbursals be routed through a third-party pool account of a Lending Service Provider (LSP)?",
-    "ground_truth": "All loan disbursals and repayments must be executed directly between the bank account of the borrower and the regulated entity without passing through any pool account of an LSP or third party.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "3. Loan Disbursal, Servicing and Repayment",
+    "ground_truth": "Loan disbursements generally go to the borrower's bank account, subject to stated exceptions for legal or regulatory mandates, flows between regulated entities for co-lending, and specified end-use paid directly to the end-beneficiary. Repayments go directly to the regulated entity's bank account without third-party or LSP pass-through or pool accounts.",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 9: Loan disbursal, servicing and repayment",
     "category": "DIGITAL_LENDING"
   },
   {
@@ -56,8 +56,8 @@
   {
     "question_id": "Q07",
     "tier": "Tier A",
-    "question": "What is the maximum aggregate limit on outstanding digital credit for accounts opened using Aadhaar OTP based e-KYC in non-face-to-face mode before full KYC?",
-    "ground_truth": "Aggregate balance of all deposit accounts shall not exceed one lakh rupees and aggregate credit limit shall not exceed two lakh rupees in a financial year unless full CDD is completed within one year.",
+    "question": "What limits apply to Aadhaar OTP based e-KYC non-face-to-face accounts before full KYC?",
+    "ground_truth": "For deposit accounts, aggregate balance must not exceed rupees one lakh and aggregate credits in a financial year must not exceed rupees two lakh. For borrowal accounts, only term loans may be sanctioned, up to an aggregate of rupees sixty thousand in a year.",
     "expected_circular": "RBI Master Direction on KYC",
     "expected_clause": "17. Accounts opened using Aadhaar OTP based e-KYC",
     "category": "KYC"
@@ -66,18 +66,18 @@
     "question_id": "Q08",
     "tier": "Tier A",
     "question": "Are Regulated Entities allowed to store borrower biometric data collected during digital lending?",
-    "ground_truth": "REs shall ensure that DLAs and LSPs do not store biometric data of borrowers under any circumstances.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "10. Collection, usage and sharing of data",
+    "ground_truth": "REs must ensure that no borrower biometric data is stored or collected by the RE or LSP, unless allowed under extant statutory guidelines.",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 13: Storage of data",
     "category": "DIGITAL_LENDING"
   },
   {
     "question_id": "Q09",
     "tier": "Tier A",
     "question": "Is multi-factor authentication (MFA) mandatory for all digital payment transactions?",
-    "ground_truth": "The PSO shall ensure multi-factor authentication (MFA) is implemented for all digital payment transactions, with at least one factor being dynamic/non-replicable.",
+    "ground_truth": "Non-bank PSOs must validate all electronic payment transactions involving a debit to an account through multi-factor authentication, except where explicitly permitted or relaxed by applicable instructions.",
     "expected_circular": "RBI Cyber Resilience and Payment Security Directions",
-    "expected_clause": "15. Multi-factor Authentication",
+    "expected_clause": "27(1). Other Security Measures",
     "category": "CYBER_RESILIENCE"
   },
   {
@@ -85,8 +85,8 @@
     "tier": "Tier A",
     "question": "Can prepayment penalties be charged if a borrower exits a digital loan during the cooling-off period?",
     "ground_truth": "A borrower shall be given an explicit option to exit digital loan by paying the principal and the proportionate APR without any penalty during the cooling-off period.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "8. Cooling off/look-up period",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 10: Cooling-off period",
     "category": "DIGITAL_LENDING"
   },
   {
@@ -102,9 +102,9 @@
     "question_id": "Q12",
     "tier": "Tier B",
     "question": "What are the mandatory technical specifications for V-CIP infrastructure regarding video encryption and cloud storage?",
-    "ground_truth": "The RE shall ensure end-to-end encryption of data between customer device and hosting point of V-CIP application; the connection must originate from the RE's own domain and no data shall be retained by third-party technology providers or cloud service providers.",
+    "ground_truth": "V-CIP infrastructure should be housed on the RE own premises and the connection should originate from its secured network domain. Data must be end-to-end encrypted between the customer device and the hosting point, the infrastructure must prevent IP connections from outside India or spoofed IP addresses, and video data must transfer to the RE-owned/leased server after completion without third-party provider retention.",
     "expected_circular": "RBI Master Direction on KYC",
-    "expected_clause": "18. V-CIP Infrastructure",
+    "expected_clause": "Paragraph 18(a)(i)-(iii): V-CIP infrastructure",
     "category": "KYC"
   },
   {
@@ -112,8 +112,8 @@
     "tier": "Tier B",
     "question": "What disclosures must be included in the standardized Key Fact Statement (KFS) provided to digital lending borrowers?",
     "ground_truth": "KFS must disclose loan amount, total sum payable, all-inclusive APR breakdown including fees and charges, cooling-off period, and details of grievance redressal officer.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "5.2. Key Fact Statement",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 8: Disclosures to borrowers (KFS)",
     "category": "DIGITAL_LENDING"
   },
   {
@@ -121,15 +121,15 @@
     "tier": "Tier B",
     "question": "What mobile phone permissions are explicitly prohibited from being accessed by Digital Lending Apps (DLAs)?",
     "ground_truth": "DLAs shall not access mobile phone resources such as file and media, contact lists, call logs, and telephony functions, though one-time camera, microphone, and location access can be taken with explicit purpose-specific consent for onboarding.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "10. Collection, usage and sharing of data",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 12: Collection, usage and sharing of data",
     "category": "DIGITAL_LENDING"
   },
   {
     "question_id": "Q15",
     "tier": "Tier B",
     "question": "What are the liveness check and geo-tagging requirements during Video-based Customer Identification Process (V-CIP)?",
-    "ground_truth": "V-CIP must incorporate live audio-visual interaction, liveliness check using facial recognition technology, and geo-tagging to ensure the customer is physically present within India during onboarding.",
+    "ground_truth": "V-CIP must include liveness checking that does not exclude persons with special needs, live GPS coordinates and date-time stamps in recordings, and face liveness/spoof detection with face matching. The infrastructure must be capable of preventing connections from IP addresses outside India or spoofed IP addresses; GPS geo-tagging is required, but the Direction does not say it independently proves physical presence inside India.",
     "expected_circular": "RBI Master Direction on KYC",
     "expected_clause": "18. V-CIP Procedure",
     "category": "KYC"
@@ -137,8 +137,8 @@
   {
     "question_id": "Q16",
     "tier": "Tier B",
-    "question": "What is the incident classification matrix and escalation requirement for cybersecurity events under payment security directions?",
-    "ground_truth": "The PSO must categorize incidents by severity (critical, high, medium, low) and escalate critical cyber disruptions immediately to the CISO, senior management, CERT-In and RBI within 6 hours.",
+    "question": "What incident response and reporting requirements apply to a non-bank PSO under paragraph 22?",
+    "ground_truth": "The PSO must maintain a Board-approved incident response mechanism for prompt notification of senior management, relevant employees, regulators, supervisors and relevant public authorities; response strategies must address incident scenarios and stakeholder coordination; and post-incident analysis must determine impact and root cause. Unusual incidents must be reported to RBI within six hours, and any cybersecurity incident also to CERT-In.",
     "expected_circular": "RBI Cyber Resilience and Payment Security Directions",
     "expected_clause": "22. Incident Response",
     "category": "CYBER_RESILIENCE"
@@ -156,9 +156,9 @@
     "question_id": "Q18",
     "tier": "Tier B",
     "question": "What are the contractual and audit standards required when a Payment System Operator engages third-party technology service providers?",
-    "ground_truth": "The PSO must mandate that service providers adhere to RBI cyber resilience directions, submit to regular vulnerability assessments and independent security audits, and guarantee right to audit by RBI.",
+    "ground_truth": "A PSO must use security controls to prevent infiltration from vendor environments, ensure vendor compliance with legal and regulatory requirements for infrastructure location and data processing, storage and use, and obtain independent-auditor-certified assurance of cyber resilience capabilities for vendors involved in critical processes.",
     "expected_circular": "RBI Cyber Resilience and Payment Security Directions",
-    "expected_clause": "25. Vendor Risk Management",
+    "expected_clause": "19(1)-(3). Vendor Risk Management",
     "category": "CYBER_RESILIENCE"
   },
   {
@@ -166,24 +166,24 @@
     "tier": "Tier C",
     "question": "Can loan apps read my phone contacts or photo gallery to determine my credit score?",
     "ground_truth": "No. RBI Digital Lending Guidelines strictly prohibit DLAs from accessing mobile phone resources such as contacts, media, gallery, or call logs for credit assessment or any other purpose.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "10. Collection, usage and sharing of data",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 12: Collection, usage and sharing of data",
     "category": "DIGITAL_LENDING"
   },
   {
     "question_id": "Q20",
     "tier": "Tier C",
-    "question": "What are the rules regarding LSP recovery agents calling borrowers at odd hours or harassing family members?",
-    "ground_truth": "REs and their LSPs must adhere to fair practices code; recovery agents are strictly prohibited from intimidating, harassing, or contacting borrowers before 8:00 AM or after 7:00 PM, or harassing relatives.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "7. Recovery Agents and Fair Practices",
+    "question": "What due diligence must a regulated entity perform before entering a digital lending arrangement with an LSP?",
+    "ground_truth": "The regulated entity must conduct enhanced due diligence on the LSP technical capabilities, data privacy policies and storage systems, fairness of conduct with borrowers, past conduct, and ability to comply with applicable regulations and statutes. The RE must periodically review the LSP conduct.",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 5: Due diligence requirements with respect to LSPs",
     "category": "DIGITAL_LENDING"
   },
   {
     "question_id": "Q21",
     "tier": "Tier C",
     "question": "How often does a bank have to refresh KYC for a dormant low-risk savings account?",
-    "ground_truth": "For low-risk customers, periodic KYC updation is required at least once in every 10 years, and no fresh KYC is required solely due to change of address if self-declaration is submitted.",
+    "ground_truth": "Periodic KYC updation must be carried out at least once every ten years for low-risk customers, measured from account opening or the last KYC updation, subject to applicable transition instructions for overdue low-risk accounts.",
     "expected_circular": "RBI Master Direction on KYC",
     "expected_clause": "38. Updation / Periodic Updation of KYC",
     "category": "KYC"
@@ -192,16 +192,16 @@
     "question_id": "Q22",
     "tier": "Tier C",
     "question": "If my DLA charges processing fees, can those fees be deducted by the recovery partner directly?",
-    "ground_truth": "No. Any fee or charge payable to LSPs must be paid directly by the Regulated Entity (RE) and cannot be charged to the borrower by the LSP directly.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
-    "expected_clause": "5. Disclosures to borrowers",
+    "ground_truth": "No. Fees or charges payable to an LSP must be paid directly by the regulated entity and must not be separately charged to or collected from the borrower by the LSP.",
+    "expected_circular": "Reserve Bank of India (Digital Lending) Directions, 2025",
+    "expected_clause": "Direction 9(iv): Loan disbursal, servicing and repayment",
     "category": "DIGITAL_LENDING"
   },
   {
     "question_id": "Q23",
     "tier": "Tier C",
-    "question": "Does remote facial KYC work if the customer is traveling outside India during the video call?",
-    "ground_truth": "No. During V-CIP, geo-tagging must be verified to ensure that the customer is physically present inside the geographical boundaries of India at the time of onboarding.",
+    "question": "What location checks must a regulated entity apply during V-CIP when a customer connects remotely?",
+    "ground_truth": "The V-CIP infrastructure must be capable of preventing connections from IP addresses outside India or spoofed IP addresses, and the video recording must contain the customer live GPS coordinates and a date-time stamp. The Direction does not state that GPS geo-tagging itself proves the customer physical presence inside India.",
     "expected_circular": "RBI Master Direction on KYC",
     "expected_clause": "18. V-CIP Procedure",
     "category": "KYC"
@@ -209,8 +209,8 @@
   {
     "question_id": "Q24",
     "tier": "Tier C",
-    "question": "What happens if a digital lending fintech platform experiences a data breach involving borrower payment credentials?",
-    "ground_truth": "The incident must be categorized as a critical security event and reported to the Reserve Bank of India and CERT-In within 6 hours of discovery, followed by root cause analysis.",
+    "question": "What reporting applies when a non-bank Payment System Operator experiences an unusual cybersecurity incident?",
+    "ground_truth": "Unusual incidents must be reported to RBI in the Incident Reporting Format within six hours of detection. Any cybersecurity incident must also be reported to CERT-In; the Directions separately require post-incident analysis, including root-cause analysis where necessary.",
     "expected_circular": "RBI Cyber Resilience and Payment Security Directions",
     "expected_clause": "22. Incident Response",
     "category": "CYBER_RESILIENCE"
@@ -219,8 +219,8 @@
     "question_id": "Q25",
     "tier": "Tier C",
     "question": "What is the look-up period rule if a borrower takes a short-term 5-day instant digital loan?",
-    "ground_truth": "For digital loans having a tenor of less than seven days, the statutory cooling-off/look-up period determined by the Board of the RE must be at least one day without penalty.",
-    "expected_circular": "RBI Guidelines on Digital Lending",
+    "ground_truth": "Under the 2022 Guidelines, the Board-determined period is at least one day for loans with a tenor below seven days and at least three days for loans with a tenor of seven days or more. A five-day loan therefore has a minimum one-day cooling-off period.",
+    "expected_circular": "RBI Guidelines on Digital Lending (2022)",
     "expected_clause": "8. Cooling off/look-up period",
     "category": "DIGITAL_LENDING"
   }

@@ -6,6 +6,7 @@ import pytest
 
 from src.retrieval.semantic_cache import EntityScopedSemanticCache
 from src.schemas import CitedResponse, CitationItem
+from qdrant_client import QdrantClient
 
 
 def test_gate_assertion_1_ablation_superiority():
@@ -43,7 +44,7 @@ def test_gate_assertion_2_entity_safe_cache_isolation():
     followed immediately by 'What is the periodic KYC update frequency for Low-Risk customers?'
     and assert the second query registers cache_hit == False despite >0.94 vector cosine similarity.
     """
-    cache = EntityScopedSemanticCache()
+    cache = EntityScopedSemanticCache(client=QdrantClient(":memory:"))
     cache.init_cache_collection(recreate=True)
 
     high_risk_q = "What is the periodic KYC update frequency for High-Risk customers?"
@@ -101,7 +102,7 @@ def test_cache_multi_dimensional_isolation_all_five_dimensions():
     4. historical mode
     5. corpus version
     """
-    cache = EntityScopedSemanticCache()
+    cache = EntityScopedSemanticCache(client=QdrantClient(":memory:"))
     cache.init_cache_collection(recreate=True)
 
     base_q = "What are the record retention requirements for customer transaction logs?"

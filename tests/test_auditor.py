@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from src.api.main import app
 from src.agent.auditor import audit_fintech_contract
 from src.retrieval.semantic_cache import EntityScopedSemanticCache
+from qdrant_client import QdrantClient
 from src.retrieval.vector_store import RBIHybridVectorStore
 from src.schemas import CitedResponse, CitationItem
 
@@ -15,25 +16,25 @@ from src.schemas import CitedResponse, CitationItem
 def test_gate_assertion_1_multi_violation_detection():
     """
     Gate Assertion 1 (Multi-Violation Detection):
-    Submit sample non-compliant digital lending clause into audit pipeline and assert
-    that ContractAuditReport independently flags all three statutory violations:
+    Submit sample digital lending clauses and assert that the auditor flags the
+    two violations under the 2025 Directions:
     (1) prohibited contact/gallery access
-    (2) invalid 1-day cooling-off window vs. mandatory minimum look-up period
-    (3) prohibited prepayment penalty during cooling-off
+    (2) prohibited prepayment penalty during cooling-off
+    A one-day cooling-off period is compliant under the 2025 Directions.
     """
     sample_clause = (
         "The borrower irrevocably consents that the DLA may access phone contacts, call logs, "
-        "and photo gallery for credit scoring, and agrees to a 1-day cooling-off period subject to a 5% foreclosure fee."
+        "and photo gallery for credit scoring; during the 1-day cooling-off period, the borrower may exit only after paying a 5% foreclosure fee."
     )
 
     # Test via direct module
     report = audit_fintech_contract(sample_clause)
 
     assert report.overall_verdict == "NON_COMPLIANT", f"Expected NON_COMPLIANT but got {report.overall_verdict}"
-    assert len(report.clause_findings) >= 3, f"Expected at least 3 findings, got {len(report.clause_findings)}"
+    assert len(report.clause_findings) >= 2, f"Expected at least 2 findings, got {len(report.clause_findings)}"
 
     fail_findings = [f for f in report.clause_findings if f.compliance_status == "FAIL"]
-    assert len(fail_findings) >= 3, f"Expected 3 FAIL violations, got {len(fail_findings)}"
+    assert len(fail_findings) >= 2, f"Expected 2 FAIL violations, got {len(fail_findings)}"
 
     # Violation 1: Prohibited contacts / gallery access
     v1_matches = [
@@ -43,21 +44,16 @@ def test_gate_assertion_1_multi_violation_detection():
     ]
     assert len(v1_matches) >= 1, "Violation 1 (Prohibited contact/gallery access) was not flagged."
 
-    # Violation 2: Invalid 1-day cooling-off window
-    v2_matches = [
+    # Violation 2: the foreclosure fee must be tied to exit during cooling-off.
+    cooling_off_penalty_matches = [
         f for f in fail_findings
-        if any(w in f.contract_excerpt.lower() for w in ["1-day", "cooling-off", "cooling off"])
-        and ("8." in (f.violated_clause or "") or "cooling" in (f.violated_clause or "").lower())
+        if f.obligation_id == "OBL_DL_003"
+        and any(w in f.contract_excerpt.lower() for w in ["foreclosure", "fee", "penalty", "prepayment"])
+        and "during the 1-day cooling-off period" in f.contract_excerpt.lower()
     ]
-    assert len(v2_matches) >= 1, "Violation 2 (Invalid 1-day cooling-off window) was not flagged."
-
-    # Violation 3: Prohibited foreclosure / prepayment penalty
-    v3_matches = [
-        f for f in fail_findings
-        if any(w in f.contract_excerpt.lower() for w in ["foreclosure", "fee", "penalty", "prepayment"])
-        and ("penalty" in (f.verbatim_rbi_rule or "").lower() or "8." in (f.violated_clause or ""))
-    ]
-    assert len(v3_matches) >= 1, "Violation 3 (Prohibited prepayment penalty during cooling-off) was not flagged."
+    assert cooling_off_penalty_matches, (
+        "A foreclosure fee explicitly charged for exit during the cooling-off period was not flagged."
+    )
 
 
 def test_gate_assertion_1_fastapi_endpoint():
@@ -66,12 +62,18 @@ def test_gate_assertion_1_fastapi_endpoint():
     from src.schemas import ContractAuditRequest
     sample_clause = (
         "The borrower irrevocably consents that the DLA may access phone contacts, call logs, "
-        "and photo gallery for credit scoring, and agrees to a 1-day cooling-off period subject to a 5% foreclosure fee."
+        "and photo gallery for credit scoring; during the 1-day cooling-off period, the borrower may exit only after paying a 5% foreclosure fee."
     )
     report = audit_contract_endpoint(ContractAuditRequest(contract_text=sample_clause))
     data = report.model_dump()
     assert data["overall_verdict"] == "NON_COMPLIANT"
-    assert len(data["clause_findings"]) >= 3
+    assert len(data["clause_findings"]) >= 2
+    assert any(
+        finding["obligation_id"] == "OBL_DL_003"
+        and "during the 1-day cooling-off period" in finding["contract_excerpt"].lower()
+        and "foreclosure fee" in finding["contract_excerpt"].lower()
+        for finding in data["clause_findings"]
+    ), "The endpoint should identify the fee specifically in the cooling-off exit clause."
 
 
 def test_gate_assertion_2_latency_slas():
@@ -80,15 +82,15 @@ def test_gate_assertion_2_latency_slas():
     Verify P95 latency is <= 2.2s for cold single-pass queries and <= 0.08s (80ms) for warm semantic cache hits.
     """
     # 1. Warm semantic cache hits test (10 iterations)
-    cache = EntityScopedSemanticCache()
+    cache = EntityScopedSemanticCache(client=QdrantClient(":memory:"))
     test_q = "What is the mandatory cooling-off period in digital lending?"
     dummy_resp = CitedResponse(
-        answer="A cooling-off period of not less than three days is mandatory.",
+        answer="A cooling-off period of not less than one day is mandatory for any loan tenor.",
         citations=[CitationItem(
-            circular_name="RBI Guidelines on Digital Lending",
-            section_clause="8. Cooling off/look-up period",
-            page_number=6,
-            verbatim_quote="not be less than three days for loans having tenor of seven days or more",
+            circular_name="Reserve Bank of India (Digital Lending) Directions, 2025",
+            section_clause="Direction 10: Cooling-off period",
+            page_number=None,
+            verbatim_quote="subject to the period so determined not being less than one day",
             verified=True
         )],
         risk_level="HIGH"
