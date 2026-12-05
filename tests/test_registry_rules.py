@@ -127,3 +127,54 @@ def test_registered_source_snapshots_match_hashes_anchors_and_amendment_metadata
             metadata_json = metadata_line.partition("DOCUMENT_METADATA:")[2].removesuffix(" -->").strip()
             metadata = json.loads(metadata_json)
             assert metadata["amended_date"] == document["amendment_date"] == "2025-08-14"
+
+
+def test_word_number_durations_and_retention_scoping_for_cyber_sla(registry):
+    res_word_hours = registry.evaluate_clause("Cyber incidents shall be reported to RBI within twenty-four hours.")
+    assert res_word_hours and res_word_hours["obligation_id"] == "OBL_CYB_001"
+
+    compliant_with_retention = (
+        "Audit log retention period is 180 days; cyber incidents shall be reported to RBI within 6 hours."
+    )
+    assert registry.evaluate_clause(compliant_with_retention) is None
+
+    res_waived = registry.evaluate_clause("Cyber incident reporting to RBI is waived for minor outages.")
+    assert res_waived and res_waived["obligation_id"] == "OBL_CYB_001"
+
+
+def test_dlg_long_clause_ignores_apr_and_detects_over_cap(registry):
+    long_over_cap = (
+        "The Default Loss Guarantee provided by the Lending Service Provider to the Regulated Entity "
+        "shall be capped at 6% of the total amount disbursed out of that loan portfolio."
+    )
+    res_fail = registry.evaluate_clause(long_over_cap)
+    assert res_fail and res_fail["obligation_id"] == "OBL_DL_006"
+
+    same_sentence_apr = (
+        "APR is 22% on consumer loans while Default Loss Guarantee is 5% of the total amount "
+        "disbursed from that loan portfolio."
+    )
+    assert registry.evaluate_clause(same_sentence_apr) is None
+    assert registry.evaluate_clause("Lending partner provides a 6.0 percent default loss guarantee") is not None
+    assert registry.evaluate_clause("Lending partner provides 0.0 percent default loss guarantee.") is None
+
+
+def test_kfs_post_disbursal_and_exit_fee_variants_rejected(registry):
+    res_kfs = registry.evaluate_clause("The Key Fact Statement shall be provided after disbursal.")
+    assert res_kfs and res_kfs["obligation_id"] == "OBL_DL_007"
+
+    res_unreasonable_fee = registry.evaluate_clause(
+        "The cooling-off period is one day. An unreasonable one-time processing fee is disclosed upfront."
+    )
+    assert res_unreasonable_fee and res_unreasonable_fee["obligation_id"] == "OBL_DL_003"
+
+    res_exit_fee = registry.evaluate_clause("During the 1-day cooling-off period, a 3% exit fee applies.")
+    assert res_exit_fee and res_exit_fee["obligation_id"] == "OBL_DL_003"
+
+
+def test_kyc_camera_with_contact_prohibition_and_month_schedule(registry):
+    camera_only = "The DLA may access camera for KYC and must not access contacts or call logs."
+    assert registry.evaluate_clause(camera_only) is None
+
+    res_months = registry.evaluate_clause("Periodic KYC updation for high-risk customers occurs once every 36 months.")
+    assert res_months and res_months["obligation_id"] == "OBL_KYC_002"

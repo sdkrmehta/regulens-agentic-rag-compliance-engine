@@ -130,3 +130,142 @@ def test_gate_assertion_2_latency_slas():
     p95_cold = float(np.percentile(cold_latencies, 95))
     print(f"Cold Retrieval P95 Latency: {p95_cold*1000:.2f} ms")
     assert p95_cold <= 2.2, f"Cold query retrieval P95 latency exceeded SLA of 2.2s: {p95_cold:.2f}s"
+
+
+def test_auditor_decomposition_periods_and_coupled_cooling_off_penalty(monkeypatch):
+    """Period-separated clauses split cleanly while cooling-off penalty conditions remain coupled."""
+    import src.agent.auditor as auditor
+
+    captured_calls = []
+
+    class _StubVectorStore:
+        def hybrid_search_and_rerank(self, **kwargs):
+            captured_calls.append(kwargs)
+            return []
+
+    monkeypatch.setattr(auditor, "get_llm", lambda *args, **kwargs: None)
+    monkeypatch.setattr(auditor, "get_vector_store", lambda: _StubVectorStore())
+
+    multi_sentence = (
+        "The DLA may access phone contacts and call logs. "
+        "Cyber incidents must be reported to RBI within 48 hours."
+    )
+    report_periods = auditor.audit_fintech_contract(
+        multi_sentence, entity_type="NBFC", as_of_date="2026-12-01"
+    )
+    assert report_periods.overall_verdict == "NON_COMPLIANT"
+    assert report_periods.flagged_violations_count == 2
+    assert {f.obligation_id for f in report_periods.clause_findings} == {"OBL_DL_001", "OBL_CYB_001"}
+    assert all(call.get("entity_type") == "NBFC" and call.get("effective_date") == "2026-12-01" for call in captured_calls)
+
+    coupled = "The borrower agrees to a 1-day cooling-off period subject to a 5% foreclosure fee."
+    report_coupled = auditor.audit_fintech_contract(coupled)
+    assert report_coupled.overall_verdict == "NON_COMPLIANT"
+    assert any(f.obligation_id == "OBL_DL_003" for f in report_coupled.clause_findings)
+
+
+def test_auditor_llm_quote_verification_and_fail_closed_downgrade(monkeypatch):
+    """Auditor must reject unverified LLM PASS/COMPLIANT findings and scrub unpaginated page numbers."""
+    import src.agent.auditor as auditor
+    from src.schemas import ClauseAuditItem
+
+    class _FakeAuditorLLM:
+        def __init__(self, item):
+            self._item = item
+
+        def with_structured_output(self, schema):
+            item = self._item
+
+            class _Runner:
+                def invoke(self, messages):
+                    return item
+
+            return _Runner()
+
+    active_parent = {
+        "parent_id": "p_dl_10",
+        "document_id": "RBI_DL_2025",
+        "circular_name": "Reserve Bank of India (Digital Lending) Directions, 2025",
+        "section_clause": "Direction 14: Grievance Redressal",
+        "page_number": None,
+        "document_status": "ACTIVE",
+        "text": (
+            "REs and LSPs shall have a suitable nodal grievance redressal officer to deal with "
+            "fintech digital lending related complaints raised by borrowers."
+        ),
+    }
+
+    hallucinated_item = ClauseAuditItem(
+        obligation_id="Grievance",
+        contract_excerpt="Standard grievance clause",
+        compliance_status="PASS",
+        regulatory_source="RBI Digital Lending Directions, 2025",
+        applicable_clause="Direction 14",
+        page_number=99,
+        verbatim_rbi_rule="Totally fabricated RBI sentence that is nowhere inside the retrieved regulatory context",
+        remediation_advice="No action needed.",
+        risk_level="LOW",
+        verification_status="VERIFIED",
+    )
+    monkeypatch.setattr(auditor, "get_llm", lambda *args, **kwargs: _FakeAuditorLLM(hallucinated_item))
+    downgraded = auditor.audit_contract_obligation("Standard grievance clause", [active_parent])
+    assert downgraded.compliance_status == "REVIEW_REQUIRED"
+    assert downgraded.verification_status == "UNVERIFIED"
+    assert downgraded.verbatim_rbi_rule is None
+    assert downgraded.page_number is None
+    assert downgraded.risk_level == "MEDIUM"
+
+    verified_item = ClauseAuditItem(
+        obligation_id="Grievance",
+        contract_excerpt="Standard grievance clause",
+        compliance_status="COMPLIANT",
+        regulatory_source="Wrong Title",
+        applicable_clause="Direction 14: Grievance Redressal",
+        page_number=42,
+        verbatim_rbi_rule="suitable nodal grievance redressal officer to deal with fintech digital lending related complaints",
+        remediation_advice="Compliant grievance escalation procedure.",
+        risk_level="LOW",
+        verification_status="UNVERIFIED",
+    )
+    monkeypatch.setattr(auditor, "get_llm", lambda *args, **kwargs: _FakeAuditorLLM(verified_item))
+    accepted = auditor.audit_contract_obligation("Standard grievance clause", [active_parent])
+    assert accepted.compliance_status == "COMPLIANT"
+    assert accepted.verification_status == "VERIFIED"
+    assert accepted.regulatory_source == active_parent["circular_name"]
+    assert accepted.page_number is None
+
+
+def test_auditor_excludes_repealed_docs_and_survives_retrieval_error(monkeypatch):
+    """Repealed parents are ignored in LLM auditing and retrieval failures degrade fail-closed."""
+    import src.agent.auditor as auditor
+
+    llm_called = {"called": False}
+
+    def _fail_if_called(*args, **kwargs):
+        llm_called["called"] = True
+        return None
+
+    monkeypatch.setattr(auditor, "get_llm", _fail_if_called)
+    repealed_only = [
+        {
+            "parent_id": "p_old",
+            "document_id": "RBI_DL_2022",
+            "circular_name": "Guidelines on Digital Lending, 2022",
+            "section_clause": "Para 5",
+            "document_status": "REPEALED",
+            "text": "Repealed provision text.",
+        }
+    ]
+    res_repealed = auditor.audit_contract_obligation("Standard borrower clause", repealed_only)
+    assert llm_called["called"] is False
+    assert res_repealed.compliance_status == "INSUFFICIENT_EVIDENCE"
+
+    class _FailingStore:
+        def hybrid_search_and_rerank(self, **kwargs):
+            raise RuntimeError("Offline store unavailable")
+
+    monkeypatch.setattr(auditor, "get_llm", lambda *args, **kwargs: None)
+    monkeypatch.setattr(auditor, "get_vector_store", lambda: _FailingStore())
+    report = auditor.audit_fintech_contract("Unknown bespoke contractual covenant without RBI keyword match.")
+    assert report.overall_verdict == "INSUFFICIENT_EVIDENCE"
+    assert report.clause_findings[0].compliance_status == "INSUFFICIENT_EVIDENCE"

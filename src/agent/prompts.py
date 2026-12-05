@@ -64,16 +64,16 @@ Strict Requirements:
 CLAUSE_DECOMPOSER_PROMPT = """You are a Fintech Legal Contract Specialist.
 Analyze the provided contract clause or loan agreement text.
 Decompose the text into 1 to 5 distinct, atomic legal/operational obligations.
-For example, separate a single complex sentence containing (a) mobile contact access, (b) a cooling-off period, and (c) an exit charge into distinct audit items.
-Return the atomic obligations clearly.
+For example, separate distinct obligations such as mobile device permission clauses from repayment/cooling-off clauses into separate items, while keeping tightly coupled conditions intact (such as a cooling-off window together with any exit/foreclosure/processing fee that applies during that cooling-off period).
+Return the atomic obligations clearly, one per line.
 """
 
 CONTRACT_AUDITOR_PROMPT = """You are a Principal RBI FinTech Audit Inspector.
-Audit the given contract obligations against the retrieved official RBI Master Directions (Digital Lending, KYC, Cyber Resilience).
+Audit the given contract obligation against the retrieved official RBI Master Directions (Digital Lending, KYC, Cyber Resilience).
 
-For each contractual excerpt:
-- Evaluate whether it complies with RBI regulations (`PASS`, `FAIL`, or `WARNING`).
-- Identify the exact governing circular, clause/paragraph, and source page number.
-- Quote the exact verbatim RBI rule supporting your determination.
-- Provide clear, actionable `remediation_advice` showing how the clause must be legally rewritten to achieve full compliance.
+Strict Requirements:
+- Set `compliance_status` to one of the exact allowed values: `COMPLIANT`, `NON_COMPLIANT`, `PARTIALLY_COMPLIANT`, `REVIEW_REQUIRED`, or `INSUFFICIENT_EVIDENCE` (use `REVIEW_REQUIRED` or `INSUFFICIENT_EVIDENCE` whenever the retrieved provisions do not directly address the contractual stipulation).
+- Identify the governing `regulatory_source`, `applicable_clause` (and `violated_clause` if non-compliant), `source_location`, and `page_number` strictly from the source metadata (keep `page_number` as null whenever metadata states `Page: None`).
+- Quote an exact continuous verbatim substring (10-25 words) from the retrieved RBI source text in `verbatim_rbi_rule`. Never fabricate or paraphrase statutory quotes.
+- Provide clear, actionable `remediation_advice` showing how the clause must be written to comply with RBI Directions.
 """

@@ -14,13 +14,39 @@ from typing import Dict, List, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# Single regex to extract decimal/integer percentages and variations of %, percent, per cent
-_NUMBER_TOKEN = r"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|half)"
-_WORD_NUMBERS = {"zero": 0.0, "one": 1.0, "two": 2.0, "three": 3.0, "four": 4.0, "five": 5.0, "six": 6.0, "seven": 7.0, "eight": 8.0, "nine": 9.0, "ten": 10.0, "half": 0.5}
+# Single regex to extract decimal/integer percentages and duration quantities
+_NUMBER_TOKEN = (
+    r"(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|twenty[- ]four|thirty[- ]six|forty[- ]eight|seventy[- ]two|half)"
+)
+_WORD_NUMBERS = {
+    "zero": 0.0,
+    "one": 1.0,
+    "two": 2.0,
+    "three": 3.0,
+    "four": 4.0,
+    "five": 5.0,
+    "six": 6.0,
+    "seven": 7.0,
+    "eight": 8.0,
+    "nine": 9.0,
+    "ten": 10.0,
+    "eleven": 11.0,
+    "twelve": 12.0,
+    "twenty-four": 24.0,
+    "twenty four": 24.0,
+    "thirty-six": 36.0,
+    "thirty six": 36.0,
+    "forty-eight": 48.0,
+    "forty eight": 48.0,
+    "seventy-two": 72.0,
+    "seventy two": 72.0,
+    "half": 0.5,
+}
 
 
 def _number_value(value: str) -> float:
-    normalized = value.strip().lower()
+    normalized = re.sub(r"\s+", " ", value.strip().lower())
     if normalized in _WORD_NUMBERS:
         return _WORD_NUMBERS[normalized]
     if re.fullmatch(r"\d+(?:\.\d+)?", normalized):
@@ -30,9 +56,45 @@ def _number_value(value: str) -> float:
 
 PERCENTAGE_REGEX = re.compile(rf"(?i)({_NUMBER_TOKEN})\s*(?:%|percent|per\s+cent\b)")
 
-# Regex for days and hours
-DAYS_REGEX = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(?:calendar\s+)?(?:day|days)\b")
-HOURS_REGEX = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*[- ]?\s*(?:hour|hours)\b")
+# Regex for days and hours (numeric and word numbers)
+DAYS_REGEX = re.compile(rf"(?i)\b({_NUMBER_TOKEN})\s*[- ]?\s*(?:calendar\s+)?(?:day|days)\b")
+HOURS_REGEX = re.compile(rf"(?i)\b({_NUMBER_TOKEN})\s*[- ]?\s*(?:hour|hours)\b")
+
+_REPORTING_CONTEXT_RE = re.compile(
+    r"\b(?:report\w*|notif\w*|intimat\w*|escalat\w*|disclos\w*|file|submit|sla|timeline|breach|incident|cert[- ]?in)\b",
+    re.I,
+)
+_RETENTION_CONTEXT_RE = re.compile(
+    r"\b(?:retain\w*|retention|archiv\w*|backup\w*|log\s+storage|audit\s+log\s+storage)\b",
+    re.I,
+)
+
+
+def _extract_sla_durations(text_lower: str, obligation: Dict[str, Any]) -> Dict[str, List[float]]:
+    """Extract day/hour SLAs from reporting clauses while skipping storage retention windows."""
+    sentences = [s.strip() for s in re.split(r"(?<=[.;!?])\s+|[;\n]", text_lower) if s.strip()]
+    kw_patterns = [re.escape(k) for k in obligation.get("keywords", []) if k]
+    kw_re = re.compile("(?:" + "|".join(kw_patterns) + ")", re.I) if kw_patterns else _REPORTING_CONTEXT_RE
+
+    scoped = [
+        s for s in sentences
+        if (_REPORTING_CONTEXT_RE.search(s) or kw_re.search(s))
+        and not (_RETENTION_CONTEXT_RE.search(s) and not re.search(r"\b(?:report\w*|notif\w*|intimat\w*|cert[- ]?in|incident)\b", s, re.I))
+    ]
+    if not scoped:
+        scoped = [text_lower]
+
+    hours: List[float] = []
+    days: List[float] = []
+    for sent in scoped:
+        for regex, target in ((HOURS_REGEX, hours), (DAYS_REGEX, days)):
+            for m in regex.finditer(sent):
+                window = sent[max(0, m.start() - 35):min(len(sent), m.end() + 25)]
+                if _RETENTION_CONTEXT_RE.search(window) and not _REPORTING_CONTEXT_RE.search(window):
+                    continue
+                target.append(_number_value(m.group(1)))
+    return {"hours": hours, "days": days}
+
 
 def _has_unnegated_penalty(text: str, obligation: Dict[str, Any]) -> bool:
     """Match obligation-defined penalty terms and local negation patterns."""
@@ -68,8 +130,8 @@ def extract_durations(text: str) -> Dict[str, List[float]]:
     """Extract all day and hour quantities from text."""
     if not text:
         return {"days": [], "hours": []}
-    days = [float(m) for m in DAYS_REGEX.findall(text)]
-    hours = [float(m) for m in HOURS_REGEX.findall(text)]
+    days = [_number_value(m) for m in DAYS_REGEX.findall(text)]
+    hours = [_number_value(m) for m in HOURS_REGEX.findall(text)]
     return {"days": days, "hours": hours}
 
 
@@ -271,11 +333,13 @@ class RegulatoryObligationRegistry:
                 # ordinary processing fee, so any active match is a violation.
                 fee_triggers = penalty_obligation.get("processing_fee_trigger_patterns", [])
                 allowed_fee_patterns = penalty_obligation.get("allowed_processing_fee_patterns", [])
+                disallowed_fee_patterns = penalty_obligation.get("disallowed_processing_fee_patterns", [])
                 if not fee_triggers or not allowed_fee_patterns:
                     raise ValueError(f"{penalty_obligation_id} must define processing-fee conditions")
                 processing_fee_present = any(re.search(pattern, clause_text, re.I) for pattern in fee_triggers)
                 permitted_processing_fee = all(re.search(pattern, clause_text, re.I) for pattern in allowed_fee_patterns)
-                if has_active_penalty or (processing_fee_present and not permitted_processing_fee):
+                disallowed_processing_fee = any(re.search(pattern, clause_text, re.I) for pattern in disallowed_fee_patterns)
+                if has_active_penalty or (processing_fee_present and (not permitted_processing_fee or disallowed_processing_fee)):
                     return {
                         "obligation_id": penalty_obligation_id,
                         "status": "FAIL",
@@ -292,22 +356,33 @@ class RegulatoryObligationRegistry:
             # 3. Default Loss Guarantee (DLG) Cap (Direction 23 - Max 5%)
             # -------------------------------------------------------------
             if rule_type == "PERCENTAGE_CAP":
+                if any(re.search(pattern, text_lower, re.I) for pattern in obl.get("compliance_exemption_patterns", [])):
+                    continue
                 max_pct = float(obl["max_percentage"])
                 dlg_terms_pattern = obl.get("percentage_subject_pattern")
                 if not dlg_terms_pattern:
                     raise ValueError(f"{obl['obligation_id']} must define a DLG subject pattern")
                 dlg_terms = re.compile(dlg_terms_pattern, re.I)
+                excluded_pct_pattern = obl.get("excluded_percentage_context_pattern")
+                excluded_pct_re = re.compile(excluded_pct_pattern, re.I) if excluded_pct_pattern else None
+                sentences = re.split(r"(?<=[.;!?])\s+|[;\n]", clause_text)
+                max_distance = int(obl.get("percentage_link_max_distance", 140))
                 related_percentages = []
                 # Associate each percentage with its nearest DLG mention in the same sentence.
-                # This avoids treating an adjacent APR/fee percentage as the DLG cover ratio.
-                for sentence in re.split(r"(?<=[.;!?])\s+|[;\n]", clause_text):
+                # Skip percentages explicitly labeled as APR/interest/processing fee.
+                for sentence in sentences:
                     dlg_positions = [m.start() for m in dlg_terms.finditer(sentence)]
-                    pct_matches = list(PERCENTAGE_REGEX.finditer(sentence))
+                    pct_matches = []
+                    for pct in PERCENTAGE_REGEX.finditer(sentence):
+                        if excluded_pct_re:
+                            win = sentence[max(0, pct.start() - 35):min(len(sentence), pct.end() + 25)]
+                            if excluded_pct_re.search(win) and not dlg_terms.search(win):
+                                continue
+                        pct_matches.append(pct)
                     for dlg_position in dlg_positions:
                         if not pct_matches:
                             continue
                         nearest = min(pct_matches, key=lambda pct: abs(pct.start() - dlg_position))
-                        max_distance = int(obl.get("percentage_link_max_distance", 60))
                         if abs(nearest.start() - dlg_position) <= max_distance:
                             related_percentages.append(_number_value(nearest.group(1)))
                 if related_percentages:
@@ -317,8 +392,10 @@ class RegulatoryObligationRegistry:
                     if not denominator_patterns or not invalid_denominator_patterns:
                         raise ValueError(f"{obl['obligation_id']} must define DLG denominator patterns")
                     # Denominator language must occur in the DLG percentage's sentence.
-                    relevant_sentences = [sentence for sentence in re.split(r"(?<=[.;!?])\s+|[;\n]", clause_text)
-                                          if dlg_terms.search(sentence) and PERCENTAGE_REGEX.search(sentence)]
+                    relevant_sentences = [
+                        sentence for sentence in sentences
+                        if dlg_terms.search(sentence) and PERCENTAGE_REGEX.search(sentence)
+                    ]
                     denominator = any(re.search(p, sentence, re.I) for sentence in relevant_sentences for p in denominator_patterns)
                     wrong_denominator = any(re.search(p, sentence, re.I) for sentence in relevant_sentences for p in invalid_denominator_patterns)
                     if violating_pct or wrong_denominator or not denominator:
@@ -363,6 +440,7 @@ class RegulatoryObligationRegistry:
             if rule_type == "SCHEDULE_VALIDATION":
                 interval_limits = obl.get("max_intervals_years", {})
                 conditional_exemptions = obl.get("conditional_exemption_patterns", [])
+                exempt_tiers = {t.lower() for t in obl.get("conditional_exemption_tiers", ["low"])}
                 transition_language = any(
                     re.search(pattern, text_lower, re.I) for pattern in conditional_exemptions
                 )
@@ -375,16 +453,16 @@ class RegulatoryObligationRegistry:
                 for tier, limit in interval_limits.items():
                     tier_re = re.escape(tier) + r"[- ]risk(?:\s+customers?)?"
                     patterns = (
-                        rf"\b{tier_re}\b.{{0,100}}?\b(?:every|once in every|once every|at least once every|within)\s+({_NUMBER_TOKEN})\s+years?\b",
-                        rf"\b(?:every|once in every|once every|at least once every|within)\s+({_NUMBER_TOKEN})\s+years?\b.{{0,100}}?\b{tier_re}\b",
+                        rf"\b{tier_re}\b.{{0,100}}?\b(?:every|once in every|once every|at least once every|within)\s+({_NUMBER_TOKEN})\s+(years?|months?)\b",
+                        rf"\b(?:every|once in every|once every|at least once every|within)\s+({_NUMBER_TOKEN})\s+(years?|months?)\b.{{0,100}}?\b{tier_re}\b",
                     )
                     durations = [
-                        _number_value(match.group(1))
+                        _number_value(match.group(1)) / (12.0 if match.group(2).lower().startswith("month") else 1.0)
                         for pattern in patterns
                         for match in re.finditer(pattern, text_lower, re.I)
                     ]
                     duration = max(durations) if durations else None
-                    if duration is not None and duration > float(limit) and not (tier == "low" and transition_exemption):
+                    if duration is not None and duration > float(limit) and not (tier.lower() in exempt_tiers and transition_exemption):
                         return {
                             "obligation_id": obl["obligation_id"],
                             "status": "FAIL",
@@ -401,12 +479,8 @@ class RegulatoryObligationRegistry:
             # 6. Hourly SLA (e.g. 6-Hour RBI Cyber Incident Reporting Timeline)
             # -------------------------------------------------------------
             if rule_type == "HOURLY_SLA":
-                max_hours = float(obl["max_hours"])
-                durations = extract_durations(text_lower)
-                violating_hours = [h for h in durations["hours"] if h > max_hours]
-                violating_days = [d for d in durations["days"] if d * 24.0 > max_hours]
-                if violating_hours or violating_days:
-                    found_val = f"{violating_hours[0]} hours" if violating_hours else f"{violating_days[0]} days"
+                waiver_patterns = obl.get("waiver_patterns", [])
+                if waiver_patterns and any(re.search(pattern, text_lower, re.I) for pattern in waiver_patterns):
                     return {
                         "obligation_id": obl["obligation_id"],
                         "status": "FAIL",
@@ -416,7 +490,24 @@ class RegulatoryObligationRegistry:
                         "statutory_rule": obl["statutory_rule"],
                         "remediation_advice": obl["remediation_advice"],
                         "risk_level": obl.get("risk_level", "CRITICAL"),
-                        "violation_reason": f"Incident reporting timeline of {found_val} exceeds statutory limit of {max_hours} hours."
+                        "violation_reason": f"Mandatory {obl['title']} cannot be waived or omitted.",
+                    }
+                max_hours = float(obl["max_hours"])
+                durations = _extract_sla_durations(text_lower, obl)
+                violating_hours = [h for h in durations["hours"] if h > max_hours]
+                violating_days = [d for d in durations["days"] if d * 24.0 > max_hours]
+                if violating_hours or violating_days:
+                    found_val = f"{violating_hours[0]:g} hours" if violating_hours else f"{violating_days[0]:g} days"
+                    return {
+                        "obligation_id": obl["obligation_id"],
+                        "status": "FAIL",
+                        "circular_name": obl["circular_name"],
+                        "clause": obl["clause"],
+                        "page_number": obl.get("page_number"),
+                        "statutory_rule": obl["statutory_rule"],
+                        "remediation_advice": obl["remediation_advice"],
+                        "risk_level": obl.get("risk_level", "CRITICAL"),
+                        "violation_reason": f"Incident reporting timeline of {found_val} exceeds statutory limit of {max_hours:g} hours."
                     }
 
         return None

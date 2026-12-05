@@ -23,8 +23,8 @@
         "photo gallery"
       ],
       "violation_patterns": [
-        "\\b(?:may|can|could|will|shall|must|is authorized to|is permitted to)\\s+(?!not\\b)(?:access|collect|scrape|read|use)\\b.{0,60}\\b(?:contacts?|phonebooks?|call[ -]*logs?|telephony|files?|media|gallery)\\b",
-        "\\b(?:accesses|collects|scrapes|reads|uses)\\b.{0,60}\\b(?:contacts?|phonebooks?|call[ -]*logs?|telephony|files?|media|gallery)\\b"
+        "\\b(?:may|can|could|will|shall|must|is authorized to|is permitted to)\\s+(?!not\\b)(?:access|collect|scrape|read|use)\\b(?:(?!\\b(?:not|never|prohibit(?:ed)?|forbid(?:den)?)\\b).){0,60}\\b(?:contacts?|phonebooks?|call[ -]*logs?|telephony|files?|media|gallery)\\b",
+        "\\b(?:accesses|collects|scrapes|reads|uses)\\b(?:(?!\\b(?:not|never|prohibit(?:ed)?|forbid(?:den)?)\\b).){0,60}\\b(?:contacts?|phonebooks?|call[ -]*logs?|telephony|files?|media|gallery)\\b"
       ],
       "statutory_rule": "DLAs are explicitly prohibited from accessing mobile phone resources, including file and media storage, contact lists, phonebooks, call logs, and telephony functions.",
       "remediation_advice": "Remove all clauses granting access to borrower contacts, call logs, or media files. Limit mobile permissions strictly to one-time camera/microphone/location access for onboarding and KYC with prior explicit consent.",
@@ -89,7 +89,8 @@
         "pre-payment",
         "penalty fee",
         "foreclosure fee",
-        "exit charge"
+        "exit charge",
+        "exit fee"
       ],
       "negation_keywords": [
         "without any penalty",
@@ -109,7 +110,7 @@
         "\\bforeclosure\\s*(?:fee|penalt(?:y|ies))\\b",
         "\\bprepayment\\s*penalt(?:y|ies)\\b",
         "\\bpre-payment\\s*penalt(?:y|ies)\\b",
-        "\\bexit\\s*(?:charge|penalt(?:y|ies))\\b",
+        "\\bexit\\s*(?:fee|charge|penalt(?:y|ies))\\b",
         "\\bpenalt(?:y|ies)\\b", "\\bpenalty\\s*fee\\b", "\\bpenal\\s+charges?\\b"
       ],
       "penalty_negation_prefix_patterns": [
@@ -131,6 +132,10 @@
       "allowed_processing_fee_patterns": [
         "(?i)(reasonable\\s+)?one[- ]time\\s+processing\\s+fee",
         "(?i)(disclos(?:e|ed|ure).{0,30}upfront|upfront.{0,30}disclos)"
+      ],
+      "disallowed_processing_fee_patterns": [
+        "(?i)\\bunreasonable\\b",
+        "(?i)\\brecurring\\b"
       ]
     },
     {
@@ -202,8 +207,9 @@
       "page_number": null,
       "rule_type": "PERCENTAGE_CAP",
       "max_percentage": 5.0,
-      "percentage_link_max_distance": 60,
+      "percentage_link_max_distance": 140,
       "percentage_subject_pattern": "\\b(?:dlg|fldg|default\\s+loss\\s+guarantee|first\\s+loss\\s+default|guarantee\\s+cover)\\b",
+      "excluded_percentage_context_pattern": "\\b(?:apr|annual\\s+percentage\\s+rate|interest\\s+rate|processing\\s+fee)\\b",
       "keywords": [
         "dlg",
         "fldg",
@@ -216,11 +222,15 @@
       "risk_level": "HIGH",
       "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12848&Mode=0",
       "required_denominator_patterns": [
-        "total\\s+amount\\s+disbursed\\s+out\\s+of\\s+(?:(?:the|that|underlying)\\s+)?loan\\s+portfolio",
-        "total\\s+amount\\s+disbursed\\s+out\\s+of\\s+the\\s+underlying\\s+loan\\s+portfolio"
+        "total\\s+amount\\s+disbursed\\s+(?:out\\s+of|from)\\s+(?:(?:the|that|underlying)\\s+)?loan\\s+portfolio",
+        "total\\s+amount\\s+disbursed\\s+(?:out\\s+of|from)\\s+the\\s+underlying\\s+loan\\s+portfolio"
       ],
       "invalid_denominator_patterns": [
         "(?:of|against)\\s+(?:the\\s+)?(?:loan\\s+amount|principal|outstanding\\s+balance|loan\\s+value|total\\s+portfolio\\s+value)\\b"
+      ],
+      "compliance_exemption_patterns": [
+        "\\b(?:no|without|zero)\\s+(?:dlg|fldg|default\\s+loss\\s+guarantee)\\b",
+        "(?<![\\d.])0(?:\\.0+)?\\s*(?:%|percent|per\\s+cent)\\s+(?:dlg|fldg|default\\s+loss\\s+guarantee)\\b"
       ]
     },
     {
@@ -241,12 +251,14 @@
       ],
       "negation_keywords": [],
       "context_keywords": [
-        "skip", "without", "not required", "waive", "exempt", "omit", "bypass"
+        "skip", "without", "not required", "waive", "exempt", "omit", "bypass",
+        "after disbursal", "after disbursement", "post-disbursal", "post disbursal"
       ],
       "violation_patterns": [
         "\\bwithout\\s+(?:providing\\s+)?(?:a\\s+)?(?:kfs|key fact statement)\\b",
         "\\b(?:skip|omit|bypass|waive|exempt).{0,35}\\b(?:kfs|key fact statement)\\b",
-        "\\b(?:kfs|key fact statement).{0,35}\\b(?:not required|not provided|waived|omitted|bypassed)\\b"
+        "\\b(?:kfs|key fact statement).{0,35}\\b(?:not required|not provided|waived|omitted|bypassed)\\b",
+        "\\b(?:kfs|key fact statement).{0,50}\\b(?:after\\s+disburs(?:al|ement)|post[- ]disbursal|after\\s+loan\\s+execution)\\b"
       ],
       "compliance_exemption_patterns": [
         "\\b(?:kfs|key fact statement)\\b.{0,35}(?:shall|must|will)\\s+not\\s+(?:be\\s+)?(?:omit(?:ted)?|waiv(?:e|ed)|skip(?:ped)?|bypass(?:ed)?)",
@@ -345,6 +357,7 @@
         "low[- ]risk.{0,80}individual.{0,160}(?:one year|12 months).{0,100}(?:june 30,? 2026|2026-06-30).{0,40}whichever is later",
         "(?:one year|12 months).{0,100}after.{0,50}due.{0,140}low[- ]risk.{0,80}individual.{0,100}(?:june 30,? 2026|2026-06-30).{0,40}whichever is later"
       ],
+      "conditional_exemption_tiers": ["low"],
       "conditional_exemption_valid_through": "2026-06-30",
       "statutory_rule": "Periodic KYC updation must be carried out at least once every 2 years for high-risk customers, once every 8 years for medium-risk customers, and once every 10 years for low-risk customers, measured from account opening or the last KYC update. Paragraph 38 separately allowed a temporary extension for overdue low-risk individual accounts through June 30, 2026, or one year after the due date, whichever was later.",
       "remediation_advice": "Align customer KYC review schedules to RBI paragraph 38 risk tiers: at least every 2 years (high risk), 8 years (medium risk), and 10 years (low risk). Apply the overdue low-risk individual transition only for evaluations within its registered validity period.",
@@ -366,6 +379,9 @@
         "breach notification",
         "cyber incident",
         "cyber attack"
+      ],
+      "waiver_patterns": [
+        "\\b(?:incident\\s+report(?:ing)?|cert[- ]?in\\s+report(?:ing)?|breach\\s+notification).{0,40}\\b(?:not\\s+required|waived|exempt(?:ed)?|omitted)\\b"
       ],
       "statutory_rule": "For unusual incidents including cyber-attacks and critical system outages, non-bank PSOs must report to RBI in the Incident Reporting Format within six hours of detection; any cybersecurity incident must also be reported to CERT-In.",
       "remediation_advice": "Report unusual incidents to RBI within six hours of detection, and report cybersecurity incidents to CERT-In within the applicable CERT-In deadline.",
