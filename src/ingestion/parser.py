@@ -74,24 +74,33 @@ class RBIDocumentParser:
                 conv_res = converter.convert(str(pdf_path))
                 doc = conv_res.document
 
-                pages_dict: Dict[int, List[str]] = {}
-                for item, level in doc.iterate_items():
-                    page_no = 1
-                    if hasattr(item, "prov") and item.prov:
-                        page_no = item.prov[0].page_no
+                assembled_parts: List[str] = []
+                doc_pages = getattr(doc, "pages", None)
+                if doc_pages:
+                    for p_no in sorted(doc_pages.keys()):
+                        page_md = doc.export_to_markdown(page_no=p_no).strip()
+                        if page_md:
+                            assembled_parts.append(f"\n<!-- PAGE_NUMBER: {p_no} -->\n\n{page_md}")
 
-                    if page_no not in pages_dict:
-                        pages_dict[page_no] = []
+                if not assembled_parts:
+                    pages_dict: Dict[int, List[str]] = {}
+                    for item, _level in doc.iterate_items():
+                        page_no = 1
+                        if getattr(item, "prov", None):
+                            page_no = item.prov[0].page_no
 
-                    if hasattr(item, "export_to_markdown"):
-                        pages_dict[page_no].append(item.export_to_markdown())
-                    elif hasattr(item, "text"):
-                        pages_dict[page_no].append(item.text)
+                        pages_dict.setdefault(page_no, [])
+                        if hasattr(item, "export_to_markdown"):
+                            try:
+                                pages_dict[page_no].append(item.export_to_markdown(doc=doc))
+                            except TypeError:
+                                pages_dict[page_no].append(item.export_to_markdown())
+                        elif hasattr(item, "text"):
+                            pages_dict[page_no].append(item.text)
 
-                assembled_parts = []
-                for p_no in sorted(pages_dict.keys()):
-                    assembled_parts.append(f"\n<!-- PAGE_NUMBER: {p_no} -->\n")
-                    assembled_parts.append("\n".join(pages_dict[p_no]))
+                    for p_no in sorted(pages_dict.keys()):
+                        assembled_parts.append(f"\n<!-- PAGE_NUMBER: {p_no} -->\n")
+                        assembled_parts.append("\n".join(pages_dict[p_no]))
 
                 raw_markdown = "\n\n".join(assembled_parts)
                 if not raw_markdown.strip():

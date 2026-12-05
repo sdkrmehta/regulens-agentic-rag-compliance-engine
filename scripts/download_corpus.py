@@ -1,23 +1,40 @@
-import os
+import json
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
-PDF_SOURCES = {
-    "rbi_kyc_master_direction.pdf": [
-        "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/18MDR04012024227EF10313334FE58639234B38A3A401.PDF",
-        "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/18MD27052021B7E0DA0A0BD64C7291B24B2588BEFE02.PDF"
-    ],
-    "rbi_digital_lending_guidelines.pdf": [
-        "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/GUIDELINESDIGITALLENDINGD5C35A71D8124A0E92AEB940A7D25BB3.PDF",
-        "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/GUIDELINESDIGITALLENDINGD5370AD5D4A24794BCF9D9AE5D8ED439.PDF"
-    ],
-    "rbi_cyber_resilience_master_direction.pdf": [
-        "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/MD80071120239A5D577884144414A4E58E9B9735FBD1.PDF",
-        "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/MD5NOV2026C121735165E044FE9AB227A6CF04FF95.PDF"
-    ]
-}
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def _build_pdf_sources() -> dict[str, list[str]]:
+    """Build verified PDF download sources anchored by regulatory_registry.json."""
+    sources: dict[str, list[str]] = {
+        "rbi_kyc_master_direction.pdf": [
+            "https://www.rbi.org.in/commonman/Upload/English/Notification/PDFs/MD18KYCF6E92C82E1E1419D87323E3869BC9F13.pdf",
+            "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/18MDR04012024227EF10313334FE58639234B38A3A401.PDF",
+        ],
+        "rbi_digital_lending_guidelines.pdf": [
+            "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/GUIDELINESDIGITALLENDINGD5C35A71D8124A0E92AEB940A7D25BB3.PDF",
+            "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/GUIDELINESDIGITALLENDINGD5370AD5D4A24794BCF9D9AE5D8ED439.PDF",
+        ],
+        "rbi_cyber_resilience_master_direction.pdf": [
+            "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/MD80071120239A5D577884144414A4E58E9B9735FBD1.PDF",
+        ],
+    }
+    registry_path = ROOT_DIR / "data" / "regulatory_registry.json"
+    if registry_path.exists():
+        reg = json.loads(registry_path.read_text(encoding="utf-8-sig"))
+        for doc in reg.get("documents", []):
+            pdf_url = doc.get("official_pdf_url")
+            if pdf_url and doc.get("document_id") == "RBI_KYC_2016":
+                kyc_urls = sources["rbi_kyc_master_direction.pdf"]
+                if pdf_url not in kyc_urls:
+                    kyc_urls.insert(0, pdf_url)
+    return sources
+
+
+PDF_SOURCES = _build_pdf_sources()
 
 def download_file(filename: str, urls: list[str], dest_dir: Path):
     dest_path = dest_dir / filename

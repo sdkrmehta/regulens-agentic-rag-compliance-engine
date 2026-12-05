@@ -544,3 +544,47 @@ def verify_regulatory_document_integrity(
         "total_documents": len(documents),
         "details": details
     }
+
+
+def require_verified_regulatory_sources(
+    registry_path: str = "data/regulatory_registry.json",
+) -> Dict[str, Any]:
+    """Enforce fail-closed verification of every registered regulatory source before indexing."""
+    integrity = verify_regulatory_document_integrity() if registry_path == "data/regulatory_registry.json" else verify_regulatory_document_integrity(registry_path)
+    if not integrity.get("all_valid"):
+        failures = [
+            f"{doc_id}: {'; '.join(details.get('errors', []))}"
+            for doc_id, details in integrity.get("details", {}).items()
+            if not (
+                details.get("hash_valid")
+                and details.get("metadata_valid")
+                and details.get("source_authentic")
+                and details.get("source_content_valid")
+            )
+        ]
+        detail_msg = " | ".join(failures) if failures else str(integrity.get("error", "Unknown integrity failure."))
+        raise RuntimeError(f"Refusing to index unverified regulatory sources. {detail_msg}")
+    return integrity
+
+
+def verify_local_snapshot_hashes(
+    registry_path: str = "data/regulatory_registry.json",
+) -> Dict[str, str]:
+    """Verify local processed Markdown snapshots match SHA-256 hashes in regulatory_registry.json."""
+    path = _project_path(registry_path)
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    verified: Dict[str, str] = {}
+    for doc in data.get("documents", []):
+        doc_id = doc.get("document_id", "UNKNOWN")
+        source_path = doc.get("source_filepath")
+        expected_hash = doc.get("source_hash")
+        if not source_path or not expected_hash:
+            raise RuntimeError(f"Missing source_filepath or source_hash for {doc_id}")
+        actual_hash = compute_file_sha256(source_path)
+        if actual_hash != expected_hash:
+            raise RuntimeError(
+                f"Local snapshot hash mismatch for {doc_id} ({source_path}): "
+                f"actual {actual_hash} != expected {expected_hash}"
+            )
+        verified[doc_id] = actual_hash
+    return verified
