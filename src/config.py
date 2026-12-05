@@ -13,8 +13,8 @@ class Settings(BaseSettings):
 
     # Groq Cloud API Settings
     GROQ_API_KEY: SecretStr = SecretStr("")
-    FAST_LLM_MODEL: str = "llama-3.1-8b-instant"
-    SYNTHESIS_LLM_MODEL: str = "llama-3.3-70b-versatile"
+    FAST_LLM_MODEL: str = "openai/gpt-oss-20b"
+    SYNTHESIS_LLM_MODEL: str = "openai/gpt-oss-120b"
 
     # Qdrant Vector DB Settings
     QDRANT_HOST: Optional[str] = None

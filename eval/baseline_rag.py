@@ -1,5 +1,6 @@
 """Naive Dense-Only Baseline RAG Pipeline for controlled ablation comparison."""
 
+import logging
 from pathlib import Path
 import json
 from typing import List, Dict, Any
@@ -10,7 +11,14 @@ from qdrant_client import QdrantClient, models
 from src.config import settings
 from src.agent.nodes import get_llm
 
+logger = logging.getLogger(__name__)
+ROOT_DIR = Path(__file__).resolve().parents[1]
 BASELINE_COLLECTION = "baseline_naive_dense"
+
+
+def _resolve_repo_path(path_value: str) -> Path:
+    path = Path(path_value)
+    return path if path.is_absolute() or path.exists() else ROOT_DIR / path
 
 
 class NaiveBaselineRAG:
@@ -30,8 +38,8 @@ class NaiveBaselineRAG:
             vectors_config=models.VectorParams(size=384, distance=models.Distance.COSINE),
         )
 
-        md_files = list(Path(markdown_dir).glob("*.md"))
-        registry_path = Path("data/regulatory_registry.json")
+        md_files = sorted(_resolve_repo_path(markdown_dir).glob("*.md"))
+        registry_path = _resolve_repo_path("data/regulatory_registry.json")
         registry_data = json.loads(registry_path.read_text(encoding="utf-8-sig")) if registry_path.exists() else {"documents": []}
         file_to_id = {Path(doc.get("source_filepath", "")).name: doc.get("document_id") for doc in registry_data.get("documents", [])}
         all_chunks = []
@@ -90,14 +98,16 @@ class NaiveBaselineRAG:
 
         # Pass directly to LLM without grading
         llm = get_llm(settings.SYNTHESIS_LLM_MODEL, temperature=0.0, max_tokens=1024)
+        fallback = f"Dense retrieval top context: {contexts[0][:200]}..." if contexts else "No context found."
         if llm:
             prompt = f"Answer the following question based only on the provided context:\n\nContext:\n{' '.join(contexts)}\n\nQuestion: {question}"
             try:
                 answer = llm.invoke(prompt).content.strip()
-            except Exception as e:
-                answer = f"Baseline synthesis fallback: {contexts[0][:200]}..."
+            except Exception as exc:
+                logger.warning("Baseline synthesis LLM invocation failed: %s", exc)
+                answer = fallback
         else:
-            answer = f"Dense retrieval top context: {contexts[0][:200]}..." if contexts else "No context found."
+            answer = fallback
 
         return {
             "question": question,

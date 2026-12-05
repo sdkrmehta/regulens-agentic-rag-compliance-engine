@@ -88,6 +88,9 @@ def test_ragas_runner_calls_framework_with_supported_inputs_and_strict_errors(mo
     assert observed["dataset"]["contexts"] == [[]]
     assert observed["evaluate"]["raise_exceptions"] is True
     assert observed["evaluate"]["show_progress"] is False
+    assert observed["evaluate"]["run_config"].max_workers == 2
+    assert observed["evaluate"]["run_config"].timeout == 120
+    assert observed["evaluate"]["run_config"].max_retries == 5
     assert len(observed["evaluate"]["metrics"]) == 4
 
 
@@ -257,4 +260,85 @@ def test_registry_enforces_kyc_schedule_and_negated_mfa_language():
     assert reg.evaluate_clause(transition, as_of_date="2026-07-01")["status"] == "FAIL"
     assert reg.evaluate_clause("The PSO shall not use single-factor authentication for payment transactions.") is None
     assert reg.evaluate_clause("The PSO may use single-factor authentication for payment transactions.")["status"] == "FAIL"
-import pytest
+
+
+def test_pinned_dependencies_import_and_requirements_locked():
+    from pathlib import Path
+    import pypdf
+    import ragas
+    from ragas import RunConfig, evaluate
+    from eval import run_ragas
+
+    assert ragas.__version__ == "0.4.4"
+    assert pypdf.__version__ == "7.0.1"
+    assert callable(evaluate)
+    assert RunConfig(max_workers=2, timeout=120, max_retries=5).max_workers == 2
+    assert run_ragas._RAGAS_AVAILABLE is True
+
+    req_lines = [
+        line.strip()
+        for line in Path("requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert req_lines
+    assert all("==" in line for line in req_lines), f"Unpinned dependency lines: {[l for l in req_lines if '==' not in l]}"
+
+
+def test_ragas_quality_gate_and_ci_workflow_configuration():
+    from pathlib import Path
+    from eval.run_ragas import enforce_quality_gate
+
+    enforce_quality_gate(
+        {"agentic_faithfulness": 0.90, "agentic_recall": 0.87},
+        min_faithfulness=0.88,
+        min_context_recall=0.85,
+    )
+    with pytest.raises(RuntimeError, match="faithfulness"):
+        enforce_quality_gate(
+            {"agentic_faithfulness": 0.80, "agentic_recall": 0.90},
+            min_faithfulness=0.88,
+            min_context_recall=0.85,
+        )
+    with pytest.raises(RuntimeError, match="context_recall"):
+        enforce_quality_gate(
+            {"agentic_faithfulness": 0.92, "agentic_recall": 0.70},
+            min_faithfulness=0.88,
+            min_context_recall=0.85,
+        )
+
+    ci_text = Path(".github/workflows/ci_eval.yml").read_text(encoding="utf-8")
+    assert "eval/run_ragas.py" in ci_text
+    assert "--sample-size 5" in ci_text
+    assert "--min-faithfulness 0.88" in ci_text
+    assert "--min-context-recall 0.85" in ci_text
+
+
+def test_baseline_rag_handles_empty_hits_without_index_error(monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    from qdrant_client import QdrantClient, models
+    import eval.baseline_rag as baseline_module
+
+    client = QdrantClient(":memory:")
+    client.recreate_collection(
+        collection_name=baseline_module.BASELINE_COLLECTION,
+        vectors_config=models.VectorParams(size=384, distance=models.Distance.COSINE),
+    )
+    baseline = baseline_module.NaiveBaselineRAG.__new__(baseline_module.NaiveBaselineRAG)
+    baseline.client = client
+    baseline.is_indexed = True
+    baseline.embed_model = SimpleNamespace(embed=lambda texts: [np.zeros(384, dtype=float) for _ in texts])
+    monkeypatch.setattr(baseline_module, "get_llm", lambda *_args, **_kwargs: None)
+
+    result = baseline.query("What is the cooling-off period?", top_k=4)
+    assert result["retrieved_contexts"] == []
+    assert result["answer"] == "No context found."
+
+
+def test_groq_model_settings_match_live_supported_defaults():
+    from src.config import Settings
+
+    cfg = Settings(_env_file=None)
+    assert cfg.FAST_LLM_MODEL == "openai/gpt-oss-20b"
+    assert cfg.SYNTHESIS_LLM_MODEL == "openai/gpt-oss-120b"
+    assert cfg.RRF_PREFETCH_LIMIT == 15

@@ -17,13 +17,14 @@ Metric routing:
     missing dependency or LLM         → explicit error; no scores are written
 """
 
+import argparse
 import csv
 import json
 import logging
 import math
 import time
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import Any, Dict, List, Optional
 
 from eval.ir_metrics import (
     calculate_ir_metrics_for_eval,
@@ -31,6 +32,8 @@ from eval.ir_metrics import (
 )
 
 logger = logging.getLogger(__name__)
+ROOT_DIR = Path(__file__).resolve().parents[1]
+PINNED_RAGAS_VERSION = "0.4.4"
 
 # ---------------------------------------------------------------------------
 # RAGAS availability detection
@@ -38,13 +41,16 @@ logger = logging.getLogger(__name__)
 _RAGAS_AVAILABLE = False
 _RAGAS_DATASET_CLS = None
 _RAGAS_EVALUATE = None
+_RAGAS_RUN_CONFIG_CLS = None
 _RAGAS_METRICS = {}
 
 try:
     from importlib.metadata import version as _package_version
-    if _package_version("ragas") != "0.2.15":
-        raise ImportError(f"Expected pinned ragas==0.2.15, found {_package_version('ragas')}")
-    from ragas import evaluate as _ragas_evaluate
+    if _package_version("ragas") != PINNED_RAGAS_VERSION:
+        raise ImportError(
+            f"Expected pinned ragas=={PINNED_RAGAS_VERSION}, found {_package_version('ragas')}"
+        )
+    from ragas import RunConfig as _RagasRunConfig, evaluate as _ragas_evaluate
     from ragas.metrics import (
         faithfulness as _faithfulness_metric,
         answer_relevancy as _answer_relevancy_metric,
@@ -55,6 +61,7 @@ try:
     from datasets import Dataset as _HFDataset
     _RAGAS_AVAILABLE = True
     _RAGAS_EVALUATE = _ragas_evaluate
+    _RAGAS_RUN_CONFIG_CLS = _RagasRunConfig
     _RAGAS_DATASET_CLS = _HFDataset
     _RAGAS_METRICS = {
         "faithfulness": _faithfulness_metric,
@@ -72,6 +79,12 @@ except ImportError as _e:
 _RAGAS_LLM = None
 _RAGAS_EMBEDDINGS = None
 
+
+def _resolve_repo_path(path_value: str) -> Path:
+    path = Path(path_value)
+    return path if path.is_absolute() or path.exists() else ROOT_DIR / path
+
+
 def _init_ragas_llm_and_embeddings():
     """Attempt to initialise LangChain wrappers for RAGAS evaluation LLM and embeddings."""
     global _RAGAS_LLM, _RAGAS_EMBEDDINGS
@@ -84,7 +97,12 @@ def _init_ragas_llm_and_embeddings():
             from langchain_groq import ChatGroq
             from ragas.llms import LangchainLLMWrapper
             _RAGAS_LLM = LangchainLLMWrapper(
-                ChatGroq(model=settings.FAST_LLM_MODEL, temperature=0.0, api_key=api_key)
+                ChatGroq(
+                    model=settings.FAST_LLM_MODEL,
+                    temperature=0.0,
+                    max_tokens=2048,
+                    api_key=api_key,
+                )
             )
 
         # Adapt fastembed through LangChain's Embeddings interface and RAGAS's
@@ -97,7 +115,7 @@ def _init_ragas_llm_and_embeddings():
             class _FastEmbedLangChain(Embeddings):
                 """LangChain embedding adapter around fastembed TextEmbedding."""
                 def __init__(self):
-                    self._model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+                    self._model = TextEmbedding(model_name=settings.DENSE_EMBED_MODEL)
 
                 def embed_query(self, text: str) -> List[float]:
                     return list(self._model.embed([text]))[0].tolist()
@@ -148,10 +166,14 @@ def _run_genuine_ragas(
         # Choose metrics based on LLM availability
         if _RAGAS_LLM is not None:
             active_metrics = list(_RAGAS_METRICS.values())
-            eval_kwargs = {
+            eval_kwargs: Dict[str, Any] = {
                 "llm": _RAGAS_LLM,
                 "embeddings": _RAGAS_EMBEDDINGS,
             }
+            if _RAGAS_RUN_CONFIG_CLS is not None:
+                eval_kwargs["run_config"] = _RAGAS_RUN_CONFIG_CLS(
+                    max_workers=2, timeout=120, max_retries=5
+                )
         else:
             raise RuntimeError("RAGAS LLM and embeddings are required for all four requested metrics.")
 
@@ -198,32 +220,56 @@ def calculate_genuine_ragas_metrics(
     return _run_genuine_ragas(question, retrieved_contexts, ground_truth, answer)
 
 
+def enforce_quality_gate(
+    summary: Dict[str, Any],
+    min_faithfulness: Optional[float] = None,
+    min_context_recall: Optional[float] = None,
+) -> None:
+    """Fail closed when aggregate Ragas metrics fall below required CI/CD thresholds."""
+    failures: List[str] = []
+    if min_faithfulness is not None:
+        actual_f = float(summary.get("agentic_faithfulness", 0.0))
+        if actual_f < min_faithfulness:
+            failures.append(f"faithfulness {actual_f:.4f} < {min_faithfulness:.4f}")
+    if min_context_recall is not None:
+        actual_r = float(summary.get("agentic_recall", 0.0))
+        if actual_r < min_context_recall:
+            failures.append(f"context_recall {actual_r:.4f} < {min_context_recall:.4f}")
+    if failures:
+        raise RuntimeError("RAGAS quality gate failed: " + "; ".join(failures))
+
+
 def run_benchmark(
     golden_dataset_path: str = "data/golden_eval_25.json",
     output_csv_path: str = "eval/benchmark_results.csv",
     sample_size: int = 25,
-    cooldown_seconds: float = 0.5,
+    cooldown_seconds: float = 2.0,
+    min_faithfulness: Optional[float] = None,
+    min_context_recall: Optional[float] = None,
 ):
     if not _RAGAS_AVAILABLE:
         raise RuntimeError("Pinned RAGAS dependency is unavailable; benchmark aborted without generating scores.")
     # Keep importing metric helpers independent from the complete serving stack;
     # only the benchmark execution needs retrieval, graph, and baseline modules.
-    from src.retrieval.vector_store import RBIHybridVectorStore
     from src.agent.graph import compliance_agent
+    from src.agent.nodes import get_vector_store
     from eval.baseline_rag import NaiveBaselineRAG
 
-    ragas_mode = "RAGAS 0.2.15"
+    ragas_mode = f"RAGAS {PINNED_RAGAS_VERSION}"
+    resolved_golden = _resolve_repo_path(golden_dataset_path)
+    resolved_qrels = resolved_golden.with_name("ir_qrels.json")
+    resolved_registry = _resolve_repo_path("data/regulatory_registry.json")
+
     print(f"[RAGAS] Evaluation mode: {ragas_mode}")
-    print(f"Loading golden dataset from {golden_dataset_path}...")
-    qrels_path = str(Path(golden_dataset_path).with_name("ir_qrels.json"))
-    with open(qrels_path, "r", encoding="utf-8-sig") as f:
+    print(f"Loading golden dataset from {resolved_golden}...")
+    with open(resolved_qrels, "r", encoding="utf-8-sig") as f:
         qrels = json.load(f)
-    with open(golden_dataset_path, "r", encoding="utf-8-sig") as f:
+    with open(resolved_golden, "r", encoding="utf-8-sig") as f:
         golden_dataset = json.load(f)
         dataset = golden_dataset[:sample_size]
     if not dataset:
         raise ValueError("Golden evaluation dataset is empty; benchmark cannot produce a meaningful report.")
-    with open("data/regulatory_registry.json", "r", encoding="utf-8-sig") as f:
+    with open(resolved_registry, "r", encoding="utf-8-sig") as f:
         registry = json.load(f)
     known_document_ids = {
         str(document["document_id"])
@@ -236,8 +282,6 @@ def run_benchmark(
     print("Initializing Naive Baseline RAG...")
     baseline = NaiveBaselineRAG()
     baseline.build_baseline_index()
-
-    vector_store = RBIHybridVectorStore()
 
     records = []
     baseline_totals = {"precision": 0.0, "recall": 0.0, "faithfulness": 0.0, "relevancy": 0.0, "ir_p": 0.0, "ir_r": 0.0, "mrr": 0.0, "ndcg": 0.0}
@@ -272,16 +316,19 @@ def run_benchmark(
             k=4,
         )
 
-        # 2. Run Agentic Hybrid V3.0
-        hybrid_parents = vector_store.hybrid_search_and_rerank(query=q_text, top_k=4)
-        hybrid_contexts = [p["text"] for p in hybrid_parents]
-
-        # Invoke agent for synthesis
+        # 2. Run Agentic Hybrid V3.0 and score the contexts actually used by the agent
         agent_out = compliance_agent.invoke({"question": q_text, "retry_count": 0})
         agent_resp = agent_out.get("final_response")
         if agent_resp is None or not agent_resp.answer.strip():
             raise RuntimeError(f"Agentic system returned no answer for {q_id}; benchmark aborted without scores.")
         agent_answer = agent_resp.answer
+
+        hybrid_parents = (
+            agent_out.get("graded_parents")
+            or agent_out.get("retrieved_parents")
+            or get_vector_store().hybrid_search_and_rerank(query=q_text, top_k=4)
+        )
+        hybrid_contexts = [p["text"] for p in hybrid_parents]
 
         a_metrics = calculate_genuine_ragas_metrics(
             question=q_text,
@@ -416,7 +463,7 @@ def run_benchmark(
         writer.writerows(records)
 
     print(f"[SUCCESS] Exported genuine RAGAS and IR metrics to {out_path}")
-    return {
+    summary = {
         "ragas_mode": ragas_mode,
         "baseline_precision": b_avg_p,
         "agentic_precision": a_avg_p,
@@ -435,7 +482,32 @@ def run_benchmark(
         "baseline_ndcg_at_4": b_avg_ndcg,
         "agentic_ndcg_at_4": a_avg_ndcg,
     }
+    enforce_quality_gate(
+        summary,
+        min_faithfulness=min_faithfulness,
+        min_context_recall=min_context_recall,
+    )
+    return summary
+
+
+def main(argv: Optional[List[str]] = None) -> Dict[str, Any]:
+    parser = argparse.ArgumentParser(description="Run throttled Ragas & IR evaluation benchmark.")
+    parser.add_argument("--golden-dataset", default="data/golden_eval_25.json")
+    parser.add_argument("--output-csv", default="eval/benchmark_results.csv")
+    parser.add_argument("--sample-size", type=int, default=25)
+    parser.add_argument("--cooldown", type=float, default=2.0)
+    parser.add_argument("--min-faithfulness", type=float, default=None)
+    parser.add_argument("--min-context-recall", type=float, default=None)
+    args = parser.parse_args(argv)
+    return run_benchmark(
+        golden_dataset_path=args.golden_dataset,
+        output_csv_path=args.output_csv,
+        sample_size=args.sample_size,
+        cooldown_seconds=args.cooldown,
+        min_faithfulness=args.min_faithfulness,
+        min_context_recall=args.min_context_recall,
+    )
 
 
 if __name__ == "__main__":
-    run_benchmark()
+    main()

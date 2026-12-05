@@ -30,3 +30,13 @@ jobs:
           PYTHONPATH: .
         run: |
           pytest tests/ -v
+
+      - name: Run 5-Question Ragas Smoke Quality Gate
+        if: ${{ secrets.GROQ_API_KEY != '' }}
+        env:
+          PYTHONPATH: .
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          QDRANT_URL: ${{ secrets.QDRANT_URL }}
+          QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+        run: |
+          python eval/run_ragas.py --sample-size 5 --cooldown 2.0 --min-faithfulness 0.88 --min-context-recall 0.85 --output-csv eval/ci_smoke_results.csv
