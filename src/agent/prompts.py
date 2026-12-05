@@ -36,6 +36,8 @@ Evaluate whether each retrieved RBI parent chunk contains concrete statutory man
 For each document:
 - Mark `is_relevant = True` ONLY if the text directly supports verifying or answering the query.
 - Mark `is_relevant = False` if it is merely tangentially related or from an unrelated section.
+- Mark `is_authoritative = True` if the document status is ACTIVE/AMENDED (or if evaluating historical/repealed rules explicitly), and `False` if REPEALED/SUPERSEDED.
+- Mark `is_applicable = True` if applicable to the queried regulated entity type (or when no entity restriction applies).
 - Provide a 1-sentence justification.
 """
 
@@ -54,7 +56,7 @@ Answer the user's question with uncompromising precision grounded EXCLUSIVELY in
 Strict Requirements:
 1. Every legal statement, deadline, or numerical requirement must be directly backed by the provided text.
 2. For every key statutory fact cited, extract a verbatim 10-25 word continuous substring from the source parent chunk in `verbatim_quote`.
-3. Fill `circular_name`, `section_clause`, and `page_number` accurately from the source chunk metadata.
+3. Fill `document_id`, `circular_name`, `section_clause`, and `page_number` accurately from the source chunk metadata (keep `page_number` as null whenever the source metadata states `Page: None`).
 4. Assign an accurate `risk_level`: "LOW", "MEDIUM", "HIGH", or "INFO" based on regulatory severity.
 5. If the provided documents do not contain sufficient evidence, state clearly that there is insufficient regulatory evidence.
 """

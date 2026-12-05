@@ -15,12 +15,20 @@ import json
 import logging
 import re
 from copy import deepcopy
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple, Set
 from urllib.parse import urlparse
 from src.schemas import CitationItem, CitationVerificationStatus
 
 logger = logging.getLogger(__name__)
+ROOT_DIR = Path(__file__).resolve().parents[2]
+
+
+def _resolve_repo_path(value: str | Path) -> Path:
+    """Resolve repository-relative file paths deterministically regardless of cwd."""
+    path = Path(value)
+    return path if path.is_absolute() else ROOT_DIR / path
 
 # Cached registry of valid RBI circulars
 _REGISTRY_DOCS: Optional[Dict[str, Dict[str, Any]]] = None
@@ -61,9 +69,7 @@ def _build_page_index(document_id: str) -> List[Tuple[int, int, int]]:
     if not source_filepath:
         return []
 
-    md_path = Path(source_filepath)
-    if not md_path.is_absolute():
-        md_path = Path(__file__).resolve().parents[2] / md_path
+    md_path = _resolve_repo_path(source_filepath)
     if not md_path.exists():
         return []
 
@@ -109,9 +115,7 @@ def independent_page_verification(
     # Locate the verbatim quote inside the source text
     registry = get_verified_registry()
     source_filepath = registry.get(document_id, {}).get("source_filepath", "")
-    md_path = Path(source_filepath)
-    if not md_path.is_absolute():
-        md_path = Path(__file__).resolve().parents[2] / md_path
+    md_path = _resolve_repo_path(source_filepath)
     if not md_path.exists():
         return False, "Source page provenance unavailable; cited page cannot be verified."
 
@@ -179,9 +183,7 @@ def verified_page_for_source_text(
         return None
     registry = get_verified_registry()
     entry = registry.get(document_id, {})
-    source_path = Path(str(entry.get("source_filepath") or ""))
-    if not source_path.is_absolute():
-        source_path = Path(__file__).resolve().parents[2] / source_path
+    source_path = _resolve_repo_path(str(entry.get("source_filepath") or ""))
     try:
         full_text = source_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
@@ -220,7 +222,7 @@ def get_verified_registry() -> Dict[str, Dict[str, Any]]:
     """Load canonical document registry from data/regulatory_registry.json."""
     global _REGISTRY_DOCS
     if _REGISTRY_DOCS is None:
-        reg_path = Path(__file__).resolve().parents[2] / "data" / "regulatory_registry.json"
+        reg_path = _resolve_repo_path("data/regulatory_registry.json")
         if reg_path.exists():
             try:
                 data = json.loads(reg_path.read_text(encoding="utf-8-sig"))
@@ -245,7 +247,7 @@ def _registry_is_authentic(registry: Dict[str, Dict[str, Any]]) -> bool:
     try:
         # Callers receive a mutable cached mapping. Re-read the canonical file so
         # in-memory edits cannot borrow authenticity from a valid registry report.
-        canonical_path = Path(__file__).resolve().parents[2] / "data" / "regulatory_registry.json"
+        canonical_path = _resolve_repo_path("data/regulatory_registry.json")
         canonical_data = json.loads(canonical_path.read_text(encoding="utf-8-sig"))
         canonical_documents = canonical_data.get("documents", [])
         canonical_ids = [document.get("document_id") for document in canonical_documents]
@@ -425,7 +427,8 @@ def verify_citation_against_source(
         norm_source = normalize_statutory_text(doc.get("text", ""))
         if norm_quote in norm_source:
             doc_id = doc.get("document_id")
-            registry_source = Path(registry[doc_id].get("source_filepath", ""))
+            raw_source_path = str(registry[doc_id].get("source_filepath") or "")
+            registry_source = _resolve_repo_path(raw_source_path) if raw_source_path else Path()
             if not registry_source.is_file():
                 return False, "SOURCE_UNAVAILABLE", f"Registered official source is unavailable for '{doc_id}'."
             try:
@@ -534,9 +537,19 @@ def verify_citation_quote(verbatim_quote: str, graded_parents: List[Dict[str, An
         return False
 
     norm_quote = normalize_statutory_text(verbatim_quote)
+    if not norm_quote:
+        return False
+
     for parent in graded_parents:
         norm_parent = normalize_statutory_text(parent.get("text", ""))
+        if not norm_parent:
+            continue
         if norm_quote in norm_parent:
+            return True
+        match = SequenceMatcher(None, norm_quote, norm_parent).find_longest_match(
+            0, len(norm_quote), 0, len(norm_parent)
+        )
+        if match.size / len(norm_quote) >= 0.90:
             return True
 
     return False

@@ -9,7 +9,7 @@ from datetime import date
 
 _HISTORICAL_QUERY_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\b(?:historical|repealed|superseded|former|previous|earlier|legacy)\b",
-    r"\b(?:old|prior|previous|earlier)\s+(?:rbi\s+)?(?:guidelines?|directions?|circulars?|rules?)\b",
+    r"\b(?:old|prior|previous|earlier)\s+(?:[a-z0-9-]+\s+){0,3}(?:guidelines?|directions?|circulars?|rules?|provisions?|framework)\b",
     r"\b(?:prior\s+to|before|as\s+of|up\s+to)\s+(?:19|20)\d{2}\b",
 ))
 

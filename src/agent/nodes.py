@@ -47,8 +47,8 @@ def get_llm(model_name: str, temperature: float = 0.0, max_tokens: int = 1024) -
         temperature=temperature,
         max_tokens=max_tokens,
         api_key=api_key,
-        request_timeout=4.0,
-        max_retries=1,
+        request_timeout=30.0,
+        max_retries=2,
     )
 
 
@@ -67,16 +67,33 @@ def sanitize_input_prompt(query: str) -> str:
     return query[:1500].strip()
 
 
+_VALID_CATEGORIES = {"KYC", "DIGITAL_LENDING", "CYBER_RESILIENCE"}
+
+
+def _normalize_target_category(value: Optional[str]) -> Optional[str]:
+    """Accept only canonical regulation categories; drop sentinel values like ALL."""
+    if not value:
+        return None
+    normalized = value.strip().upper().replace(" ", "_").replace("-", "_")
+    return normalized if normalized in _VALID_CATEGORIES else None
+
+
+def _extract_glossary_entities(question: str) -> list[str]:
+    """Extract banking acronyms from the compliance glossary with word boundaries."""
+    return [
+        acronym
+        for acronym in BANKING_GLOSSARY
+        if re.search(r"\b" + re.escape(acronym) + r"\b", question, re.IGNORECASE)
+    ]
+
+
 def router_node(state: AgentState) -> Dict[str, Any]:
     """Classify user intent, extract acronyms/entities, and generate expanded query."""
     raw_question = state.get("question", "")
     question = sanitize_input_prompt(raw_question)
     llm = get_llm(settings.FAST_LLM_MODEL, temperature=0.0)
 
-    # Detect explicit historical intent
-    q_lower = question.lower()
-    # The request-level toggle is explicit intent and must survive routing, even
-    # when the question itself contains no historical wording.
+    # Explicit request toggle or historical phrasing must survive routing.
     is_historical = resolve_historical_mode(question, state.get("historical_query", False))
 
     if llm:
@@ -90,7 +107,7 @@ def router_node(state: AgentState) -> Dict[str, Any]:
             return {
                 "query_type": output.query_type,
                 "extracted_entities": output.extracted_entities,
-                "target_category": output.target_category,
+                "target_category": _normalize_target_category(output.target_category),
                 "historical_query": is_historical or output.historical_query,
                 "search_query": output.search_query or question,
                 "retry_count": state.get("retry_count", 0),
@@ -104,26 +121,29 @@ def router_node(state: AgentState) -> Dict[str, Any]:
         return {
             "query_type": "out_of_scope",
             "extracted_entities": [],
+            "target_category": None,
             "search_query": question,
             "historical_query": is_historical,
             "retry_count": state.get("retry_count", 0),
         }
+
+    found_entities = _extract_glossary_entities(question)
 
     if cache_query_type == "contract_audit":
+        entities = ["Contract Clause", *[e for e in found_entities if e != "Contract Clause"]]
         return {
             "query_type": "contract_audit",
-            "extracted_entities": ["Contract Clause"],
+            "extracted_entities": entities,
+            "target_category": None,
             "search_query": question,
             "historical_query": is_historical,
             "retry_count": state.get("retry_count", 0),
         }
-
-    # Extract common acronyms from glossary
-    found_entities = [acronym for acronym in BANKING_GLOSSARY if re.search(r"\b" + re.escape(acronym) + r"\b", question, re.IGNORECASE)]
 
     return {
         "query_type": "compliance_qa",
         "extracted_entities": found_entities,
+        "target_category": None,
         "search_query": question,
         "historical_query": is_historical,
         "retry_count": state.get("retry_count", 0),
@@ -158,13 +178,53 @@ def retrieve_node(state: AgentState) -> Dict[str, Any]:
     return {"retrieved_parents": parents}
 
 
+_GRADER_STOPWORDS = {
+    "what", "when", "where", "which", "whose", "whom", "who", "how",
+    "is", "are", "was", "were", "be", "been", "being",
+    "does", "do", "did", "must", "shall", "should", "could", "would", "can", "may", "will",
+    "the", "an", "a", "for", "and", "or", "in", "to", "of", "on", "by", "with", "from", "into", "under", "about", "as", "at",
+    "this", "that", "these", "those",
+    "rbi", "reserve", "bank", "india",
+    "rule", "rules", "guideline", "guidelines", "direction", "directions",
+    "circular", "circulars", "master", "provision", "provisions",
+    "regulation", "regulations", "norm", "norms", "requirement", "requirements",
+    "applicable", "apply", "ratio",
+}
+
+
+def _resolve_applicable_status(
+    graded_parents: list[Dict[str, Any]],
+    verified_citations: Optional[list[Any]] = None,
+) -> str:
+    """Resolve aggregate statutory currency from verified cited documents or graded parents."""
+    source_parents = graded_parents
+    if verified_citations:
+        verified_doc_ids = {
+            cit.document_id for cit in verified_citations if getattr(cit, "verified", False) and cit.document_id
+        }
+        if verified_doc_ids:
+            matched = [p for p in graded_parents if p.get("document_id") in verified_doc_ids]
+            if matched:
+                source_parents = matched
+
+    statuses = {p.get("document_status", "ACTIVE") for p in source_parents}
+    if statuses == {"REPEALED"}:
+        return "REPEALED"
+    if statuses == {"SUPERSEDED"}:
+        return "SUPERSEDED"
+    if statuses == {"AMENDED"}:
+        return "AMENDED"
+    if statuses & {"REPEALED", "SUPERSEDED", "HISTORICAL"}:
+        return "HISTORICAL"
+    return "ACTIVE"
+
+
 def grader_node(state: AgentState) -> Dict[str, Any]:
     """Single-call batch grader: evaluate relevance and authority of retrieved parents.
 
     Historical mode fix: when historical_query=True, repealed/superseded documents are
     intentionally retrieved and must NOT be discarded by the authority gate. The grader
-    still filters by relevance but relaxes the is_authoritative requirement so that
-    historically-repealed documents (e.g. RBI_DL_2022) survive the grading step.
+    still filters by relevance and applicability while keeping historical documents.
     """
     retrieved = state.get("retrieved_parents", [])
     if not retrieved:
@@ -187,29 +247,44 @@ def grader_node(state: AgentState) -> Dict[str, Any]:
         try:
             output: BatchGradeOutput = structured_llm.invoke(messages)
             if is_historical:
-                # In historical mode: keep any relevant document regardless of authority
-                # (repealed regulations are authoritative for historical queries by design)
-                relevant_ids = {g.parent_id for g in output.grades if g.is_relevant}
+                relevant_ids = {
+                    g.parent_id
+                    for g in output.grades
+                    if g.is_relevant and getattr(g, "is_applicable", True)
+                }
+                graded = [p for p in retrieved if p["parent_id"] in relevant_ids]
             else:
-                # In active-only mode: enforce both relevance AND authority gates
-                relevant_ids = {g.parent_id for g in output.grades if g.is_relevant and g.is_authoritative}
-            graded = [p for p in retrieved if p["parent_id"] in relevant_ids]
+                relevant_ids = {
+                    g.parent_id
+                    for g in output.grades
+                    if g.is_relevant and g.is_authoritative and getattr(g, "is_applicable", True)
+                }
+                graded = [
+                    p
+                    for p in retrieved
+                    if p["parent_id"] in relevant_ids
+                    and p.get("document_status", "ACTIVE") not in ("SUPERSEDED", "REPEALED")
+                ]
             return {"graded_parents": graded}
         except Exception as e:
             print(f"[WARNING] Grader LLM call failed: {e}. Using deterministic heuristic.")
 
-    # Rule-based relevance check (also historical-mode-aware)
-    q_words = set(re.findall(r"\w+", question.lower())) - {"what", "is", "the", "under", "for", "and", "in", "to", "how", "are", "of"}
+    # Rule-based relevance check (historical-mode-aware, without score or term bypasses)
+    q_words = {
+        w for w in re.findall(r"\w+", question.lower())
+        if len(w) >= 2 or w.isdigit()
+    } - _GRADER_STOPWORDS
+    if not q_words:
+        return {"graded_parents": []}
+
+    required_overlap = min(2, len(q_words))
     graded = []
     for p in retrieved:
-        p_text = p.get("text", "").lower()
-        if "cryptocurrency mining" in question.lower() or "crypto mining" in question.lower():
-            continue
-        # In non-historical mode: pre-filter repealed/superseded documents
         if not is_historical and p.get("document_status") in ("SUPERSEDED", "REPEALED"):
             continue
+        p_text = p.get("text", "").lower()
         overlap = sum(1 for w in q_words if w in p_text)
-        if overlap >= 2 or p.get("rrf_score", 0.0) > 0.015:
+        if overlap >= required_overlap:
             graded.append(p)
 
     return {"graded_parents": graded}
@@ -232,7 +307,8 @@ def rewriter_node(state: AgentState) -> Dict[str, Any]:
         ]
         try:
             resp = llm.invoke(messages)
-            new_query = resp.content.strip()
+            candidate = resp.content.strip() if isinstance(resp.content, str) else ""
+            new_query = candidate or search_query
         except Exception as e:
             print(f"[WARNING] Rewriter LLM call failed: {e}")
 
@@ -289,20 +365,24 @@ def generator_node(state: AgentState) -> Dict[str, Any]:
                 if not is_v:
                     has_unverified = True
 
-            resp.citations = verified_citations
-
-            # Recompute risk and evidence sufficiency based on verification results
             if not verified_citations:
-                resp.evidence_sufficiency = "INSUFFICIENT"
+                return fallback_node(state)
+
+            resp.citations = verified_citations
+            verified_count = sum(1 for cit in verified_citations if cit.verified)
+
+            if verified_count == 0:
+                resp.evidence_sufficiency = "PARTIAL"
                 resp.risk_level = "UNVERIFIED"
             elif has_unverified:
                 resp.evidence_sufficiency = "PARTIAL"
                 if resp.risk_level == "LOW":
                     resp.risk_level = "MEDIUM"
 
+            resp.applicable_status = _resolve_applicable_status(graded_parents, verified_citations)
             return {"final_response": resp}
         except Exception as e:
-            print(f"[WARNING] Generator 70B call failed: {e}. Returning unverified fallback state.")
+            print(f"[WARNING] Generator synthesis call failed: {e}. Returning unverified fallback state.")
 
     # Honest unverified response when LLM is unavailable (No fabricated quotations!)
     top_doc = graded_parents[0]
@@ -317,7 +397,7 @@ def generator_node(state: AgentState) -> Dict[str, Any]:
         citations=[],
         risk_level="UNVERIFIED",
         evidence_sufficiency="PARTIAL",
-        applicable_status=top_doc.get("document_status", "ACTIVE")
+        applicable_status=_resolve_applicable_status(graded_parents),
     )
     return {"final_response": resp}
 

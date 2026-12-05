@@ -6,6 +6,7 @@ class AgentState(TypedDict, total=False):
     question: str
     query_type: str  # "compliance_qa", "contract_audit", "out_of_scope"
     category_filter: Optional[str]
+    target_category: Optional[str]
     entity_type_filter: Optional[str]
     target_entity_type: Optional[str]
     regulator: Optional[str]
