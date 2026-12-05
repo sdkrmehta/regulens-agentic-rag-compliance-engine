@@ -27,15 +27,15 @@ flowchart TD
 
 ### Services Configuration (`docker-compose.yml`)
 
-1. **`qdrant`**: Official Qdrant vector database (`qdrant/qdrant:latest`) exposing REST (6333) and gRPC (6334) with persistent storage volume `qdrant_data`.
-2. **`fastapi-backend`**: FastAPI REST API container running Uvicorn on port 8000.
-3. **`streamlit-frontend`**: Streamlit compliance workstation on port 8501.
+1. **`qdrant`**: Pinned Qdrant vector database (`qdrant/qdrant:v1.13.6` built via `Dockerfile.qdrant` with BusyBox `wget` probing `http://127.0.0.1:6333/readyz`) exposing REST (6333) and gRPC (6334) with persistent volume `qdrant_data`.
+2. **`fastapi-backend`**: FastAPI REST API container (`regulens-app:3.0.0`) running Uvicorn on port 8000 with an HTTP `/health` check verifying API responsiveness and parent docstore load cleanly in offline/air-gapped environments.
+3. **`streamlit-frontend`**: Streamlit compliance workstation (`regulens-app:3.0.0`) on port 8501 with `/_stcore/health` readiness check.
 
 ### Quick Start
 To launch the complete platform:
 
 ```bash
-# 1. Ensure your .env file is configured (see .env.example)
+# 1. Optionally create your .env file from the template (env_file is optional in Compose)
 cp .env.example .env
 
 # 2. Build and launch all three microservices
@@ -71,28 +71,31 @@ In the initial prototype, `streamlit-frontend` attempted to directly import Pyth
 
 ---
 
-## 4. Multi-Stage Dockerfile with Model Pre-Caching
+## 4. Pre-Cached Weight Dockerfile & Single-Container Cloud Entrypoint
 
 Regulatory compliance engines cannot tolerate download delays or network timeouts when scaling new container replicas.
 
-The `Dockerfile` pre-caches all embedding and cross-encoder ONNX weights during the container build stage:
+The `Dockerfile` pins `FASTEMBED_CACHE_PATH`, `HF_HOME`, and `FLASHRANK_CACHE_DIR` to `/app/.model_cache` and pre-caches all embedding and cross-encoder ONNX weights during the container build stage:
 
 ```dockerfile
-# Pre-cache ONNX embedding & reranker model weights during build
-ENV HF_HUB_ENABLE_HF_TRANSFER=0
-RUN python -c "\
+ENV FASTEMBED_CACHE_PATH=/app/.model_cache \
+    HF_HOME=/app/.model_cache \
+    FLASHRANK_CACHE_DIR=/app/.model_cache \
+    HF_HUB_ENABLE_HF_TRANSFER=0
+
+RUN mkdir -p /app/.model_cache && python -c "\
 from fastembed import TextEmbedding, SparseTextEmbedding;\
 from flashrank import Ranker;\
-TextEmbedding(model_name='BAAI/bge-small-en-v1.5');\
-SparseTextEmbedding(model_name='Qdrant/bm25');\
+TextEmbedding(model_name='BAAI/bge-small-en-v1.5', cache_dir='/app/.model_cache');\
+SparseTextEmbedding(model_name='Qdrant/bm25', cache_dir='/app/.model_cache');\
 Ranker(model_name='ms-marco-MiniLM-L-12-v2', cache_dir='/app/.model_cache');\
-print('Pre-cached all ONNX model weights successfully!')\
-"
+print('Pre-cached all ONNX model weights into /app/.model_cache successfully!')\
+" && chmod -R a+rX /app/.model_cache
 ```
 
 This guarantees:
 - **Instant Container Boot**: Zero model downloading occurs when the container starts.
-- **Air-Gapped & Offline Ready**: Container images can be deployed in secure financial private VPCs without internet access to Hugging Face.
+- **Air-Gapped & Offline Ready**: Container images retain ONNX weights cleanly; `fastapi-backend` healthcheck checks `/health` (app + docstore readiness) without blocking on external `rbi.org.in` network calls, while `.dockerignore` excludes local `.env`, `.venv/`, and `qdrant_storage/` artifacts.
 
 ---
 
@@ -103,7 +106,7 @@ To run the application locally on your workstation using the virtual environment
 ### Terminal 1 — Start FastAPI Backend:
 ```bash
 .\.venv\Scripts\Activate.ps1
-uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 ```
 
 ### Terminal 2 — Start Streamlit Frontend:
@@ -118,7 +121,19 @@ streamlit run frontend/app.py --server.port 8501
 
 | Endpoint | Method | Purpose | SLA |
 |---|---|---|---|
-| `/health` | `GET` | Container liveness check | < 10ms |
-| `/ready` | `GET` | Readiness check (validates Qdrant connectivity and docstore) | < 50ms |
+| `/health` | `GET` | Liveness + docstore/Qdrant/configured model check | < 10ms |
+| `/ready` | `GET` | Full readiness (docstore, Qdrant, regulatory integrity) | < 50ms |
 | `/api/v1/health` | `GET` | API v1 liveness | < 10ms |
-| `/api/v1/metrics` | `GET` | Cache hit ratio, total queries, latency breakdown telemetry | < 15ms |
+| `/api/v1/metrics` | `GET` | Cache hit ratio, active/repealed counts, model & Langfuse status | < 15ms |
+
+---
+
+## 7. Cloud Production Deployment (Free Tier)
+
+### Option A: Qdrant Cloud + Hugging Face Spaces (Docker SDK)
+1. Provision a 1GB forever-free cluster on Qdrant Cloud and set `QDRANT_URL` + `QDRANT_API_KEY`.
+2. Populate cloud vectors cleanly via `python scripts/index_corpus.py`.
+3. Deploy the repository root using [`Dockerfile`](Dockerfile) and [`start.sh`](start.sh): `start.sh` launches `uvicorn src.api.main:app --host 127.0.0.1 --port 8000 &` in the background, waits for `/health`, and starts `streamlit run frontend/app.py --server.port "${PORT:-7860}" --server.address 0.0.0.0 --server.headless true` in the foreground.
+
+### Option B: Streamlit Community Cloud
+Deploy [`frontend/app.py`](frontend/app.py) directly with [`.streamlit/config.toml`](.streamlit/config.toml) and configure `GROQ_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, and optional `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` in Secrets (the frontend operates standalone via in-process orchestration when `FASTAPI_URL` is not deployed separately).

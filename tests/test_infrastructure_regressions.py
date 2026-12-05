@@ -621,3 +621,70 @@ def test_rrf_prefetch_limit_matches_blueprint_default(monkeypatch):
     store.hybrid_search_and_rerank("digital lending KFS", top_k=5)
     assert captured["prefetch_top_k"] == 15
     assert captured["rerank_top_k"] == 5
+
+
+def test_dockerfile_start_sh_and_dockerignore_contracts():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "FASTEMBED_CACHE_PATH=/app/.model_cache" in dockerfile
+    assert "HF_HOME=/app/.model_cache" in dockerfile
+    assert "FLASHRANK_CACHE_DIR=/app/.model_cache" in dockerfile
+    assert "cache_dir='/app/.model_cache'" in dockerfile
+    assert "COPY start.sh ./start.sh" in dockerfile
+    assert "chmod +x /app/start.sh" in dockerfile
+    assert "EXPOSE 7860 8000 8501" in dockerfile
+    assert 'CMD ["./start.sh"]' in dockerfile
+
+    start_sh_bytes = Path("start.sh").read_bytes()
+    assert b"\r\n" not in start_sh_bytes
+    start_sh = start_sh_bytes.decode("utf-8")
+    assert "uvicorn src.api.main:app --host 127.0.0.1 --port 8000" in start_sh
+    assert "streamlit run frontend/app.py" in start_sh
+    assert "7860" in start_sh
+
+    dockerignore = Path(".dockerignore").read_text(encoding="utf-8")
+    for required_ignore in (".env", ".venv/", "qdrant_storage/", "*.pdf"):
+        assert required_ignore in dockerignore
+
+    streamlit_cfg = Path(".streamlit/config.toml").read_text(encoding="utf-8")
+    assert "headless = true" in streamlit_cfg
+
+
+def test_docker_compose_yaml_and_healthcheck_contracts():
+    import yaml
+
+    data = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
+    services = data.get("services", {})
+    assert {"qdrant", "fastapi-backend", "streamlit-frontend"}.issubset(services)
+
+    backend = services["fastapi-backend"]
+    frontend = services["streamlit-frontend"]
+    assert backend["image"] == frontend["image"] == "regulens-app:3.0.0"
+    assert backend["env_file"] == [{"path": ".env", "required": False}]
+    assert frontend["env_file"] == [{"path": ".env", "required": False}]
+    assert "http://127.0.0.1:8000/health" in " ".join(backend["healthcheck"]["test"])
+    assert "FASTEMBED_CACHE_PATH=/app/.model_cache" in backend["environment"]
+    assert "FASTEMBED_CACHE_PATH=/app/.model_cache" in frontend["environment"]
+
+
+def test_reranker_cache_dir_resolves_from_repo_root(monkeypatch, tmp_path):
+    from src.retrieval import reranker
+
+    captured = {}
+
+    class _FakeRanker:
+        def __init__(self, model_name, cache_dir):
+            captured["model_name"] = model_name
+            captured["cache_dir"] = cache_dir
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(reranker, "_RANKER", None)
+    monkeypatch.delenv("FLASHRANK_CACHE_DIR", raising=False)
+    monkeypatch.setattr(reranker, "Ranker", _FakeRanker)
+
+    reranker.get_ranker()
+    assert Path(captured["cache_dir"]) == reranker.ROOT_DIR / ".model_cache"
+
+    monkeypatch.setattr(reranker, "_RANKER", None)
+    monkeypatch.setenv("FLASHRANK_CACHE_DIR", str(tmp_path / "custom_cache"))
+    reranker.get_ranker()
+    assert captured["cache_dir"] == str(tmp_path / "custom_cache")

@@ -1,19 +1,23 @@
 """Cross-Encoder Reranking module using FlashRank (ms-marco-MiniLM-L-12-v2)."""
 
+import os
+from pathlib import Path
 from typing import Dict, List, Any, Optional
 from flashrank import Ranker, RerankRequest
 
 from src.config import settings
 
+ROOT_DIR = Path(__file__).resolve().parents[2]
 _RANKER: Optional[Ranker] = None
 
 
 def get_ranker() -> Ranker:
     global _RANKER
     if _RANKER is None:
+        cache_dir = os.getenv("FLASHRANK_CACHE_DIR") or str(ROOT_DIR / ".model_cache")
         _RANKER = Ranker(
             model_name=settings.RERANK_MODEL,
-            cache_dir="./.model_cache"
+            cache_dir=cache_dir,
         )
     return _RANKER
 

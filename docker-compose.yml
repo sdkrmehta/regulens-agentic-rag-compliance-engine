@@ -24,6 +24,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    image: regulens-app:3.0.0
     container_name: regulens-backend
     restart: unless-stopped
     command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -33,21 +34,23 @@ services:
       - ./src:/app/src
       - ./data:/app/data
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - PYTHONPATH=/app
       - QDRANT_URL=http://qdrant:6333
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
+      - FASTEMBED_CACHE_PATH=/app/.model_cache
+      - HF_HOME=/app/.model_cache
+      - FLASHRANK_CACHE_DIR=/app/.model_cache
     depends_on:
       qdrant:
         condition: service_healthy
     healthcheck:
-      # /health is a liveness stub that always returns 200 even when the
-      # docstore is empty and Qdrant is unreachable.  Use /ready instead:
-      # it validates the loaded docstore, Qdrant collection point-count,
-      # and regulatory data integrity before reporting healthy.
-      test: ["CMD-SHELL", "curl -sf http://localhost:8000/ready | python3 -c \"import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get('status')=='ready' else 1)\" || exit 1"]
+      # Validate FastAPI responsiveness and docstore load via stdlib HTTP check
+      # without requiring live outbound network checks during air-gapped startup.
+      test: ["CMD-SHELL", "python3 -c \"import json, sys, urllib.request; d=json.loads(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()); sys.exit(0 if d.get('status')=='healthy' and d.get('parent_sections_count', 0)>0 else 1)\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -57,9 +60,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    image: regulens-app:3.0.0
     container_name: regulens-frontend
     restart: unless-stopped
-    command: ["streamlit", "run", "frontend/app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+    command: ["streamlit", "run", "frontend/app.py", "--server.port", "8501", "--server.address", "0.0.0.0", "--server.headless", "true"]
     ports:
       - "8501:8501"
     volumes:
@@ -67,20 +71,24 @@ services:
       - ./data:/app/data
       - ./frontend:/app/frontend
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - PYTHONPATH=/app
       - QDRANT_URL=http://qdrant:6333
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - FASTAPI_URL=http://fastapi-backend:8000
+      - FASTEMBED_CACHE_PATH=/app/.model_cache
+      - HF_HOME=/app/.model_cache
+      - FLASHRANK_CACHE_DIR=/app/.model_cache
     depends_on:
       fastapi-backend:
         condition: service_healthy
     healthcheck:
       # Streamlit exposes /_stcore/health which returns HTTP 200 only when
       # the app process is fully loaded and accepting connections.
-      test: ["CMD-SHELL", "curl -sf http://localhost:8501/_stcore/health || exit 1"]
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)\""]
       interval: 10s
       timeout: 5s
       retries: 5

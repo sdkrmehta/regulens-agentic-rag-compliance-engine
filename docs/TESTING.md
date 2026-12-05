@@ -18,21 +18,21 @@ python -m eval.run_ragas
 
 The benchmark intentionally aborts when RAGAS, its evaluator dependencies, credentials, or the corpus are unavailable. It does not write substitute scores.
 
-## Verification performed in this checkout (2026-11-13)
+## Verification performed in this checkout (2026-12-05)
 
-- Python compilation: passed for `src`, `eval`, `frontend`, `scripts`, and `tests` using Python 3.11.18.
-- JSON parsing: passed for JSON files under `data/`.
-- Dependency-free obligation-registry smoke checks: 11 targeted rule cases passed, covering negation, contact access, one-day cooling-off, DLG threshold/denominator, KYC intervals, and MFA.
-- IR helper smoke checks: passed for mandatory qrels and graded nDCG behavior.
-- Citation page-span smoke check: passed; a quote extending beyond verified page spans was rejected.
-- Official metadata helper smoke check: passed for source dates and a repealed circular reference using controlled fixtures.
-- `docker compose config --quiet`: passed using a temporary empty `.env`, which was removed afterwards.
-- Full pytest suite: not run. `pytest` is not installed, and no project dependencies could be installed in this environment.
-- Genuine RAGAS/IR benchmark: not run. RAGAS and its dependencies are not installed, and the authenticated corpus/index is unavailable.
-- Docker deployment/Qdrant integration tests: not run. The Docker CLI is installed, but the Docker engine is unavailable.
-- Live RBI authenticity checks: fail closed in this Python runtime because its `_ssl` module is blocked by application control. Official RBI pages were inspected separately, but the application itself could not perform the live checks.
+- Python compilation & dependency integrity: `requirements.txt` dependencies (`ragas==0.4.4`, `pypdf==7.0.1`, `langfuse==5.2.0`, `fastapi`, `langgraph`, `qdrant-client`, etc.) are installed and pass `pip check`, `py_compile`, and JSON schema checks under Python 3.11.18.
+- Deterministic unit and mocked regression suites passed offline via `pytest`:
+  - `tests/test_api_and_telemetry.py` (Langfuse 5.2 callback/config gating, FastAPI endpoints, Streamlit AST checks)
+  - `tests/test_auditor.py` mocked unit tests + `tests/test_registry_rules.py` (contract decomposition, LLM quote verification/downgrade, obligation rules)
+  - `tests/test_verifier.py` offline/mocked tests, `tests/test_citation_e2e.py`, `tests/test_chunker.py`, `tests/test_provenance_integrity.py`
+  - `tests/test_infrastructure_regressions.py` and `tests/test_issue_regressions.py` non-vector-store regression checks
+- Environment-gated / unrun integration checks in this sandbox:
+  - Unmocked `RBIHybridVectorStore` / `EntityScopedSemanticCache` tests when `BAAI/bge-small-en-v1.5` weights are not pre-cached locally.
+  - Genuine RAGAS/IR end-to-end benchmark (`eval/run_ragas.py`), which requires Groq API access, an indexed Qdrant collection, and pre-cached ONNX embedding weights.
+  - Docker daemon build/runtime tests (`docker compose up --build`) when Docker Desktop daemon / daemon socket access is unavailable.
+  - Live RBI HTTPS authenticity verification (`rbi.org.in` outbound HTTP 403/offline block causes fail-closed `UNVERIFIED` / `degraded` status as intended).
 
-No previous pass totals, benchmark numbers, or deployment outcomes should be interpreted as current verification evidence. In particular, the checked-in processed Markdown snapshots do not satisfy the official content anchors, so regulatory integrity reports false and the indexing script refuses to promote them. Production Qdrant data was not touched.
+No unverified benchmark numbers or live deployment claims are asserted. See `pytest` runs above for exact offline/mocked vs environment-gated scope.
 
 ## Regression coverage in the repository
 

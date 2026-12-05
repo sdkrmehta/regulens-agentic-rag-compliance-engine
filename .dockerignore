@@ -1,0 +1,18 @@
+.git/
+.github/
+.venv/
+.pytest_cache/
+.vscode/
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+.env.*
+!.env.example
+qdrant_storage/
+dl_html.html
+cyb_html.html
+kyc_html.html
+*.pdf
+Agentic RAG & Financial Compliance Engine*
+.model_cache/__MACOSX/
