@@ -8,6 +8,22 @@ from urllib.request import urlopen
 import pytest
 
 
+def _apply_fake_alias_operations(change_aliases_operations, aliases: dict[str, str]) -> None:
+    """Apply Qdrant alias operation wrappers to a mock alias-to-collection mapping."""
+    from qdrant_client import models
+
+    for operation in change_aliases_operations:
+        if isinstance(operation, models.DeleteAliasOperation):
+            aliases.pop(operation.delete_alias.alias_name, None)
+        elif isinstance(operation, models.CreateAliasOperation):
+            create = operation.create_alias
+            aliases[create.alias_name] = create.collection_name
+        else:
+            raise AssertionError(
+                f"Expected DeleteAliasOperation or CreateAliasOperation, got {type(operation).__name__}"
+            )
+
+
 def test_frontend_source_compiles():
     source = Path("frontend/app.py").read_text(encoding="utf-8-sig")
     compile(source, "frontend/app.py", "exec")
@@ -218,11 +234,9 @@ def test_parent_docstore_callback_runs_only_after_verified_alias_promotion():
             return name == "prod_v1"
         def update_collection_aliases(self, change_aliases_operations):
             self.events.append("promote")
-            for operation in change_aliases_operations:
-                if operation.__class__.__name__ == "DeleteAlias":
-                    self.target = None
-                elif operation.__class__.__name__ == "CreateAlias":
-                    self.target = operation.collection_name
+            aliases = {"prod_active": self.target} if self.target is not None else {}
+            _apply_fake_alias_operations(change_aliases_operations, aliases)
+            self.target = aliases.get("prod_active")
         def delete_collection(self, _name):
             pass
 
@@ -339,11 +353,9 @@ def test_atomic_reindex_rolls_back_all_promotion_stages(monkeypatch, failure_sta
         def collection_exists(self, name):
             return name == "prod_v1"
         def update_collection_aliases(self, change_aliases_operations):
-            for operation in change_aliases_operations:
-                if operation.__class__.__name__ == "DeleteAlias":
-                    self.target = None
-                elif operation.__class__.__name__ == "CreateAlias":
-                    self.target = operation.collection_name
+            aliases = {"prod_active": self.target} if self.target is not None else {}
+            _apply_fake_alias_operations(change_aliases_operations, aliases)
+            self.target = aliases.get("prod_active")
         def delete_collection(self, name):
             pass
         def get_collections(self):
@@ -406,11 +418,9 @@ def test_atomic_reindex_compensation_failure_retains_promoted_collection(monkeyp
         def collection_exists(self, name):
             return name == "prod_v1"
         def update_collection_aliases(self, change_aliases_operations):
-            for operation in change_aliases_operations:
-                if operation.__class__.__name__ == "DeleteAlias":
-                    self.target = None
-                elif operation.__class__.__name__ == "CreateAlias":
-                    self.target = operation.collection_name
+            aliases = {"prod_active": self.target} if self.target is not None else {}
+            _apply_fake_alias_operations(change_aliases_operations, aliases)
+            self.target = aliases.get("prod_active")
         def delete_collection(self, name):
             self.deleted.append(name)
         def get_collections(self):
@@ -454,11 +464,7 @@ def test_custom_target_reindex_does_not_touch_production_alias_or_other_staging(
         def collection_exists(self, name):
             return name == "prod_v1"
         def update_collection_aliases(self, change_aliases_operations):
-            for operation in change_aliases_operations:
-                if operation.__class__.__name__ == "DeleteAlias":
-                    self.aliases.pop(operation.alias_name, None)
-                elif operation.__class__.__name__ == "CreateAlias":
-                    self.aliases[operation.alias_name] = operation.collection_name
+            _apply_fake_alias_operations(change_aliases_operations, self.aliases)
         def delete_collection(self, name):
             self.deleted.append(name)
         def get_collections(self):
@@ -487,3 +493,131 @@ def test_custom_target_reindex_does_not_touch_production_alias_or_other_staging(
     assert "test_staging_1_abandoned" in store.client.deleted
     assert "test_staging_9999999999_recent" not in store.client.deleted
     assert "test_staging_concurrent" not in store.client.deleted
+
+
+def test_atomic_reindex_uses_real_qdrant_alias_operations(monkeypatch):
+    from qdrant_client import QdrantClient, models
+    import src.retrieval.vector_store as vector_store_module
+
+    monkeypatch.setattr(vector_store_module, "_QDRANT_OFFLINE", False)
+
+    store = vector_store_module.RBIHybridVectorStore.__new__(
+        vector_store_module.RBIHybridVectorStore
+    )
+    store.client = QdrantClient(":memory:")
+    store._production_collection = "rbi_compliance_hybrid"
+    store._active_alias = "rbi_compliance_hybrid_active"
+    store.collection_name = "rbi_compliance_hybrid_active"
+    store.docstore = {}
+    store.embed_texts = lambda texts, batch_size=64: (
+        [[0.1] + [0.0] * 383 for _ in texts],
+        [models.SparseVector(indices=[1], values=[1.0]) for _ in texts],
+    )
+
+    chunks_v1 = [
+        {
+            "child_id": "c_v1_1",
+            "parent_id": "p_v1",
+            "document_id": "RBI_KYC_2025",
+            "text": "Initial KYC verification requirement.",
+            "circular_name": "KYC Master Direction",
+            "doc_category": "kyc",
+            "document_status": "ACTIVE",
+            "effective_date": "2025-01-01",
+        }
+    ]
+    assert store.atomic_reindex(chunks_v1)
+
+    aliases_v1 = {a.alias_name: a.collection_name for a in store.client.get_aliases().aliases}
+    first_target = aliases_v1["rbi_compliance_hybrid_active"]
+    assert first_target.startswith("rbi_compliance_hybrid_staging_")
+    assert store.refresh_active_collection() == "rbi_compliance_hybrid_active"
+    assert store.client.count("rbi_compliance_hybrid_active", exact=True).count == 1
+
+    chunks_v2 = [
+        {
+            "child_id": "c_v2_1",
+            "parent_id": "p_v2_a",
+            "document_id": "RBI_KYC_2025",
+            "text": "Updated KYC customer due diligence clause A.",
+            "circular_name": "KYC Master Direction",
+            "doc_category": "kyc",
+            "document_status": "ACTIVE",
+            "effective_date": "2025-01-01",
+        },
+        {
+            "child_id": "c_v2_2",
+            "parent_id": "p_v2_b",
+            "document_id": "RBI_KYC_2025",
+            "text": "Updated KYC periodic updation clause B.",
+            "circular_name": "KYC Master Direction",
+            "doc_category": "kyc",
+            "document_status": "ACTIVE",
+            "effective_date": "2025-01-01",
+        },
+    ]
+    assert store.atomic_reindex(chunks_v2)
+
+    aliases_v2 = {a.alias_name: a.collection_name for a in store.client.get_aliases().aliases}
+    second_target = aliases_v2["rbi_compliance_hybrid_active"]
+    assert second_target != first_target
+    assert store.refresh_active_collection() == "rbi_compliance_hybrid_active"
+    assert store.client.count("rbi_compliance_hybrid_active", exact=True).count == 2
+
+    fake_docstore = {
+        c["parent_id"]: {
+            "parent_id": c["parent_id"],
+            "document_id": c["document_id"],
+            "text": c["text"],
+            "circular_name": c["circular_name"],
+            "doc_category": c["doc_category"],
+            "document_status": c["document_status"],
+            "effective_date": c["effective_date"],
+            "page_number": 1,
+        }
+        for c in chunks_v2
+    }
+    monkeypatch.setattr(vector_store_module, "get_parent_docstore", lambda: fake_docstore)
+    results = store.hybrid_search("KYC requirement", top_k=5)
+    assert {item["parent_id"] for item in results} == {"p_v2_a", "p_v2_b"}
+
+    with pytest.raises(RuntimeError, match="docstore write failed"):
+        store.atomic_reindex(
+            chunks_v1,
+            on_success=lambda: (_ for _ in ()).throw(RuntimeError("docstore write failed")),
+            on_rollback=lambda: None,
+        )
+    aliases_after_rollback = {a.alias_name: a.collection_name for a in store.client.get_aliases().aliases}
+    assert aliases_after_rollback["rbi_compliance_hybrid_active"] == second_target
+    assert store.client.count("rbi_compliance_hybrid_active", exact=True).count == 2
+
+
+def test_rrf_prefetch_limit_matches_blueprint_default(monkeypatch):
+    from src.config import Settings, settings
+    import src.retrieval.vector_store as vector_store_module
+
+    assert Settings().RRF_PREFETCH_LIMIT == 15
+    assert settings.RRF_PREFETCH_LIMIT == 15
+
+    captured = {}
+
+    class StubReranker:
+        def __init__(self, top_k=None):
+            captured["rerank_top_k"] = top_k
+
+        def rerank(self, query, parent_documents, top_k=None):
+            return parent_documents
+
+    store = vector_store_module.RBIHybridVectorStore.__new__(
+        vector_store_module.RBIHybridVectorStore
+    )
+    monkeypatch.setattr(
+        store,
+        "hybrid_search",
+        lambda **kwargs: captured.setdefault("prefetch_top_k", kwargs["top_k"]) and [] or [],
+    )
+    monkeypatch.setattr(vector_store_module, "FlashRankReranker", StubReranker)
+
+    store.hybrid_search_and_rerank("digital lending KFS", top_k=5)
+    assert captured["prefetch_top_k"] == 15
+    assert captured["rerank_top_k"] == 5

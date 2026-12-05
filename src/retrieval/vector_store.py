@@ -241,9 +241,15 @@ class RBIHybridVectorStore:
         except Exception:
             pass
 
+    def _list_aliases(self):
+        """List all collection aliases using qdrant-client's 0-arg get_aliases() when present."""
+        if callable(getattr(self.client, "get_aliases", None)):
+            return self.client.get_aliases().aliases
+        return self.client.get_collection_aliases().aliases
+
     def _alias_target(self, alias_name: str) -> Optional[str]:
         try:
-            aliases = self.client.get_collection_aliases().aliases
+            aliases = self._list_aliases()
             return next((a.collection_name for a in aliases if a.alias_name == alias_name), None)
         except Exception:
             return None
@@ -256,7 +262,7 @@ class RBIHybridVectorStore:
         serve stale data after an external promotion.
         """
         try:
-            aliases = self.client.get_collection_aliases().aliases
+            aliases = self._list_aliases()
         except Exception as exc:
             logger.warning("Could not list Qdrant aliases; retaining alias name for server-side resolution: %s", exc)
             self.collection_name = self._active_alias
@@ -499,7 +505,7 @@ class RBIHybridVectorStore:
             raise ValueError("Refusing to promote an empty Qdrant corpus.")
         # For destructive alias actions, distinguish an absent alias from an
         # unreadable alias registry. An unreadable registry must stop promotion.
-        aliases_before = self.client.get_collection_aliases().aliases
+        aliases_before = self._list_aliases()
         previous_alias_target = next(
             (a.collection_name for a in aliases_before if a.alias_name == alias_name), None
         )
@@ -508,22 +514,28 @@ class RBIHybridVectorStore:
             previous_target = production_collection
 
         def restore_previous_alias():
-            current_aliases = self.client.get_collection_aliases().aliases
+            current_aliases = self._list_aliases()
             current_target = next(
                 (a.collection_name for a in current_aliases if a.alias_name == alias_name), None
             )
             restore_actions = []
             if current_target is not None:
-                restore_actions.append(models.DeleteAlias(alias_name=alias_name))
+                restore_actions.append(models.DeleteAliasOperation(
+                    delete_alias=models.DeleteAlias(alias_name=alias_name)
+                ))
             if previous_alias_target is not None:
-                restore_actions.append(models.CreateAlias(
-                    collection_name=previous_alias_target, alias_name=alias_name
+                restore_actions.append(models.CreateAliasOperation(
+                    create_alias=models.CreateAlias(
+                        collection_name=previous_alias_target, alias_name=alias_name
+                    )
                 ))
             elif previous_target is not None:
                 # Migrate an existing physical production collection to the
                 # active alias when rolling back the first-ever promotion.
-                restore_actions.append(models.CreateAlias(
-                    collection_name=previous_target, alias_name=alias_name
+                restore_actions.append(models.CreateAliasOperation(
+                    create_alias=models.CreateAlias(
+                        collection_name=previous_target, alias_name=alias_name
+                    )
                 ))
             if restore_actions:
                 self.client.update_collection_aliases(change_aliases_operations=restore_actions)
@@ -565,7 +577,7 @@ class RBIHybridVectorStore:
 
             # Detect a promotion by another process while this corpus was being
             # indexed. Never roll its completed promotion back to our stale view.
-            aliases_now = self.client.get_collection_aliases().aliases
+            aliases_now = self._list_aliases()
             current_alias_target = next(
                 (a.collection_name for a in aliases_now if a.alias_name == alias_name), None
             )
@@ -579,8 +591,14 @@ class RBIHybridVectorStore:
             # collection intact; never recreate or copy over production in place.
             alias_actions = []
             if current_alias_target is not None:
-                alias_actions.append(models.DeleteAlias(alias_name=alias_name))
-            alias_actions.append(models.CreateAlias(collection_name=staging_col, alias_name=alias_name))
+                alias_actions.append(models.DeleteAliasOperation(
+                    delete_alias=models.DeleteAlias(alias_name=alias_name)
+                ))
+            alias_actions.append(models.CreateAliasOperation(
+                create_alias=models.CreateAlias(
+                    collection_name=staging_col, alias_name=alias_name
+                )
+            ))
             try:
                 self.client.update_collection_aliases(change_aliases_operations=alias_actions)
                 if update_instance_alias:
@@ -652,7 +670,7 @@ class RBIHybridVectorStore:
             # alias target. Unknown/legacy names are left untouched.
             try:
                 collections = self.client.get_collections().collections
-                aliases = self.client.get_collection_aliases().aliases
+                aliases = self._list_aliases()
                 active_target = next(
                     (item.collection_name for item in aliases if item.alias_name == alias_name), None
                 )
@@ -685,7 +703,7 @@ class RBIHybridVectorStore:
                 try:
                     # Alias lookup failure is not evidence that the collection is
                     # inactive. Retain staging unless Qdrant confirms it is not live.
-                    aliases = self.client.get_collection_aliases().aliases
+                    aliases = self._list_aliases()
                     active_target = next((a.collection_name for a in aliases if a.alias_name == alias_name), None)
                     if active_target != staging_col and self.client.collection_exists(staging_col):
                         self.client.delete_collection(staging_col)
