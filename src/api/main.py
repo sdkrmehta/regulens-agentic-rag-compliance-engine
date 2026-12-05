@@ -25,13 +25,33 @@ from src.retrieval.vector_store import (
 )
 from src.retrieval.reranker import get_ranker
 from src.retrieval.semantic_cache import EntityScopedSemanticCache
-from src.agent.graph import compliance_agent
+from src.agent.graph import (
+    build_langfuse_run_config,
+    compliance_agent,
+    flush_langfuse,
+    is_langfuse_configured,
+)
+from src.agent.nodes import _normalize_target_category
 from src.agent.auditor import audit_fintech_contract
 from src.ingestion.integrity import verify_regulatory_document_integrity
 from src.query_scope import parse_effective_date, resolve_historical_mode
 
+ROOT_DIR = Path(__file__).resolve().parents[2]
+
 # Global state loaded at lifespan boot
 lifespan_state: Dict[str, Any] = {}
+
+
+def _load_registry_data() -> Dict[str, Any]:
+    """Load canonical regulatory registry from repo root cleanly regardless of cwd."""
+    registry_path = ROOT_DIR / "data" / "regulatory_registry.json"
+    if not registry_path.exists():
+        return {}
+    try:
+        with open(registry_path, "r", encoding="utf-8-sig") as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 
 @asynccontextmanager
@@ -48,6 +68,7 @@ async def lifespan(app: FastAPI):
     print("[BOOT] All singletons and vector spaces initialized successfully.")
     yield
     print("[SHUTDOWN] Cleaning up server resources...")
+    flush_langfuse()
     lifespan_state.clear()
 
 
@@ -70,12 +91,31 @@ app.add_middleware(
 @app.get("/health")
 @app.get("/api/v1/health")
 def health_check():
-    """Liveness check: basic service health and operational metadata."""
+    """Liveness check: service status, docstore/vector counts, and configured models."""
+    docstore = lifespan_state.get("docstore") or get_parent_docstore()
+    qdrant_points_count = None
+    client = lifespan_state.get("client")
+    active_store = lifespan_state.get("vector_store")
+    if client is not None:
+        try:
+            collection_name = (
+                active_store.refresh_active_collection()
+                if active_store else settings.QDRANT_COLLECTION
+            )
+            qdrant_points_count = client.get_collection(collection_name).points_count
+        except Exception:
+            qdrant_points_count = None
+
     return {
         "status": "healthy",
         "service": "RBI Compliance Agentic Microservice",
         "version": "3.0.0",
         "timestamp": time.time(),
+        "fast_llm_model": settings.FAST_LLM_MODEL,
+        "synthesis_llm_model": settings.SYNTHESIS_LLM_MODEL,
+        "parent_sections_count": len(docstore),
+        "qdrant_points_count": qdrant_points_count,
+        "langfuse_configured": is_langfuse_configured(),
     }
 
 
@@ -107,18 +147,14 @@ def readiness_check():
         "models_cached": True,
         "regulatory_data_integrity": integrity.get("all_valid", False),
         "verified_documents_count": integrity.get("verified_count", 0),
+        "langfuse_configured": is_langfuse_configured(),
     }
 
 
 @app.get("/api/v1/documents")
 def list_regulatory_documents():
     """List all registered regulatory circulars with versioning, currency, and provenance."""
-    registry_path = Path("data/regulatory_registry.json")
-    if registry_path.exists():
-        with open(registry_path, "r", encoding="utf-8") as f:
-            registry = json.load(f)
-        return registry
-    return {}
+    return _load_registry_data()
 
 
 @app.get("/api/v1/metrics")
@@ -141,19 +177,10 @@ def get_system_metrics():
         points_count = 0
         points_count_available = False
 
-    # Live circular counts from authoritative registry
-    registry_path = Path("data/regulatory_registry.json")
-    active_circulars = 0
-    repealed_circulars = 0
-    if registry_path.exists():
-        try:
-            with open(registry_path, "r", encoding="utf-8") as f:
-                reg_data = json.load(f)
-                docs = reg_data.get("documents", [])
-                active_circulars = sum(1 for d in docs if d.get("document_status") == "ACTIVE")
-                repealed_circulars = sum(1 for d in docs if d.get("document_status") in ["REPEALED", "SUPERSEDED"])
-        except Exception:
-            pass
+    reg_data = _load_registry_data()
+    docs = reg_data.get("documents", [])
+    active_circulars = sum(1 for d in docs if d.get("document_status") == "ACTIVE")
+    repealed_circulars = sum(1 for d in docs if d.get("document_status") in ["REPEALED", "SUPERSEDED"])
 
     return {
         "indexed_chunks": points_count,
@@ -162,6 +189,9 @@ def get_system_metrics():
         "active_circulars_count": active_circulars,
         "repealed_circulars_count": repealed_circulars,
         "corpus_version": getattr(settings, "CORPUS_VERSION", "3.0"),
+        "fast_llm_model": settings.FAST_LLM_MODEL,
+        "synthesis_llm_model": settings.SYNTHESIS_LLM_MODEL,
+        "langfuse_configured": is_langfuse_configured(),
         "regulatory_integrity_verified": verify_regulatory_document_integrity().get("all_valid", False),
         "cache_telemetry": cache.get_telemetry(),
         "slas": {
@@ -185,34 +215,37 @@ def ask_compliance_question(req: QueryRequest):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     effective_date = parsed_effective_date.isoformat() if parsed_effective_date else None
     effective_historical_mode = resolve_historical_mode(question, req.historical_mode)
+    clean_category = _normalize_target_category(req.category_filter)
+    corpus_version = getattr(settings, "CORPUS_VERSION", "3.0")
 
-    cache: EntityScopedSemanticCache = lifespan_state.get("cache") or EntityScopedSemanticCache()
-
-    # Step 1: Check Entity-Scoped Semantic Cache with 5-dimensional isolation
-    cached_hit = cache.check_cache(
-        question=question,
-        query_type="compliance_qa",
-        extracted_entities=[],
-        category_filter=req.category_filter,
-        entity_type=req.entity_type_filter,
-        effective_date=effective_date,
-        historical_mode=effective_historical_mode,
-        corpus_version=getattr(settings, "CORPUS_VERSION", "3.0"),
-    )
-
-    if cached_hit:
-        elapsed_ms = (time.time() - start_time) * 1000.0
-        return QueryResponse(
-            response=cached_hit["response"],
-            retry_count=0,
-            cache_hit=True,
-            latency_ms=round(elapsed_ms, 2)
+    cache: Optional[EntityScopedSemanticCache] = None
+    if req.use_cache:
+        cache = lifespan_state.get("cache") or EntityScopedSemanticCache()
+        # Step 1: Check Entity-Scoped Semantic Cache with 5-dimensional isolation
+        cached_hit = cache.check_cache(
+            question=question,
+            query_type="compliance_qa",
+            extracted_entities=[],
+            category_filter=clean_category,
+            entity_type=req.entity_type_filter,
+            effective_date=effective_date,
+            historical_mode=effective_historical_mode,
+            corpus_version=corpus_version,
         )
 
-    # Step 2: Uncached - Execute LangGraph State Machine
+        if cached_hit:
+            elapsed_ms = (time.time() - start_time) * 1000.0
+            return QueryResponse(
+                response=cached_hit["response"],
+                retry_count=0,
+                cache_hit=True,
+                latency_ms=round(elapsed_ms, 2)
+            )
+
+    # Step 2: Uncached (or cache bypassed) - Execute LangGraph State Machine
     initial_state = {
         "question": question,
-        "category_filter": req.category_filter,
+        "category_filter": clean_category,
         "entity_type_filter": req.entity_type_filter,
         "effective_date": effective_date,
         "historical_query": effective_historical_mode,
@@ -220,25 +253,44 @@ def ask_compliance_question(req: QueryRequest):
         "search_query": question,
     }
 
-    final_state = compliance_agent.invoke(initial_state)
+    run_config = build_langfuse_run_config(
+        tags=["fastapi", "compliance_qa"],
+        metadata={
+            "category_filter": clean_category,
+            "entity_type_filter": req.entity_type_filter,
+            "effective_date": effective_date,
+            "historical_mode": effective_historical_mode,
+        },
+    )
+    if run_config.get("callbacks"):
+        try:
+            final_state = compliance_agent.invoke(initial_state, config=run_config)
+        except TypeError:
+            final_state = compliance_agent.invoke(initial_state)
+        finally:
+            flush_langfuse()
+    else:
+        final_state = compliance_agent.invoke(initial_state)
+
     final_response = final_state.get("final_response")
 
     if not final_response:
         raise HTTPException(status_code=500, detail="Failed to synthesize response.")
 
     # Step 3: Verified Write-Through Cache with Multi-Dimensional Metadata
-    extracted_entities = final_state.get("extracted_entities", [])
-    cache.store_cache(
-        question=question,
-        query_type="compliance_qa",
-        extracted_entities=extracted_entities,
-        response=final_response,
-        category_filter=req.category_filter,
-        entity_type=req.entity_type_filter,
-        effective_date=effective_date,
-        historical_mode=effective_historical_mode,
-        corpus_version=getattr(settings, "CORPUS_VERSION", "3.0"),
-    )
+    if req.use_cache and cache is not None:
+        extracted_entities = final_state.get("extracted_entities", [])
+        cache.store_cache(
+            question=question,
+            query_type="compliance_qa",
+            extracted_entities=extracted_entities,
+            response=final_response,
+            category_filter=clean_category,
+            entity_type=req.entity_type_filter,
+            effective_date=effective_date,
+            historical_mode=effective_historical_mode,
+            corpus_version=corpus_version,
+        )
 
     elapsed_ms = (time.time() - start_time) * 1000.0
     return QueryResponse(
@@ -257,5 +309,15 @@ def audit_contract_endpoint(req: ContractAuditRequest):
     if not contract_text:
         raise HTTPException(status_code=400, detail="Contract text cannot be empty.")
 
-    report = audit_fintech_contract(contract_text)
+    try:
+        parsed_effective_date = parse_effective_date(req.effective_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    effective_date = parsed_effective_date.isoformat() if parsed_effective_date else None
+
+    report = audit_fintech_contract(
+        contract_text,
+        entity_type=req.entity_type,
+        as_of_date=effective_date,
+    )
     return report

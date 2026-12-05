@@ -141,11 +141,15 @@ def test_standalone_streamlit_uses_resolved_historical_scope_everywhere():
                 and kw.value.id == "effective_historical_mode" for kw in node.keywords
             )
         elif isinstance(node.func, ast.Attribute) and node.func.attr == "invoke":
+            candidate_nodes = list(node.args) + [
+                kw.value for kw in node.keywords if kw.arg in (None, "input")
+            ]
             for kw in node.keywords:
                 if kw.arg == "historical_query" and isinstance(kw.value, ast.Name):
                     uses["agent_invoke"] = kw.value.id == "effective_historical_mode"
-                elif kw.arg is None and isinstance(kw.value, ast.Dict):
-                    for key, value in zip(kw.value.keys, kw.value.values):
+            for candidate in candidate_nodes:
+                if isinstance(candidate, ast.Dict):
+                    for key, value in zip(candidate.keys, candidate.values):
                         if isinstance(key, ast.Constant) and key.value == "historical_query":
                             uses["agent_invoke"] = (
                                 isinstance(value, ast.Name) and value.id == "effective_historical_mode"

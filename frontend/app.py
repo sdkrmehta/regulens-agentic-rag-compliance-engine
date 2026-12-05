@@ -16,6 +16,8 @@ from typing import Dict, Any, Optional
 
 import requests
 import streamlit as st
+from src.agent.graph import build_langfuse_run_config, flush_langfuse, is_langfuse_configured
+from src.config import settings as _settings
 from src.query_scope import resolve_historical_mode
 
 st.set_page_config(
@@ -133,17 +135,13 @@ else:
     # never hardcode these values so they stay accurate as documents are added or deprecated.
     _active_circulars = 0
     _repealed_circulars = 0
-    from src.config import settings as _settings
     _corpus_version = getattr(_settings, "CORPUS_VERSION", "unknown")
     integrity_status = False
     try:
         import json as _json
-        from pathlib import Path as _Path
-        _reg_path = _Path("data/regulatory_registry.json")
-        if not _reg_path.exists():
-            _reg_path = _Path(__file__).parent.parent / "data" / "regulatory_registry.json"
+        _reg_path = ROOT_DIR / "data" / "regulatory_registry.json"
         if _reg_path.exists():
-            _reg_data = _json.loads(_reg_path.read_text(encoding="utf-8"))
+            _reg_data = _json.loads(_reg_path.read_text(encoding="utf-8-sig"))
             _docs = _reg_data.get("documents", [])
             _active_circulars = sum(1 for d in _docs if d.get("document_status") == "ACTIVE")
             _repealed_circulars = sum(1 for d in _docs if d.get("document_status") in ["REPEALED", "SUPERSEDED"])
@@ -188,9 +186,30 @@ effective_date_filter = effective_date_value.isoformat() if effective_date_value
 
 historical_mode = st.sidebar.toggle("Historical Regulatory Mode", value=False, help="Include repealed 2022 guidelines for point-in-time comparison")
 
+langfuse_active = (
+    bool(backend_metrics.get("langfuse_configured", False))
+    if backend_connected
+    else is_langfuse_configured()
+)
+fast_model_label = (
+    backend_metrics.get("fast_llm_model", _settings.FAST_LLM_MODEL)
+    if backend_connected
+    else _settings.FAST_LLM_MODEL
+)
+synth_model_label = (
+    backend_metrics.get("synthesis_llm_model", _settings.SYNTHESIS_LLM_MODEL)
+    if backend_connected
+    else _settings.SYNTHESIS_LLM_MODEL
+)
+
 st.sidebar.divider()
-st.sidebar.markdown("**Dual-Model Routing:**")
-st.sidebar.code("Router / Grader: Llama-3.1-8B\nSynthesizer / Audit: Llama-3.3-70B", language="text")
+st.sidebar.markdown("**Dual-Model Routing & Telemetry:**")
+st.sidebar.code(
+    f"Router / Grader: {fast_model_label}\n"
+    f"Synthesizer / Audit: {synth_model_label}\n"
+    f"Langfuse Tracing: {'Active' if langfuse_active else 'Disabled'}",
+    language="text",
+)
 
 st.title("🛡️ ReguLens: Agentic RAG & Financial Compliance Engine")
 st.caption("Reserve Bank of India Master Directions (KYC, Digital Lending & Cyber Resilience) | 100% Free-Tier CPU Stack")
@@ -233,6 +252,7 @@ with tab1:
                             "entity_type_filter": entity_type_filter_val,
                             "effective_date": effective_date_filter,
                             "historical_mode": effective_historical_mode,
+                            "use_cache": enable_cache,
                         }
                         resp = requests.post(f"{FASTAPI_URL}/api/v1/query", json=payload, timeout=60.0)
                         if resp.status_code == 200:
@@ -269,20 +289,41 @@ with tab1:
                             final_resp = cached_data["response"]
                             st.write("✓ Semantic Cache Hit! Intercepted repeat query with Entity Guard.")
                     if not cache_hit and agent:
-                        st.write("2. 🧭 Routing Intent & Acronym Expansion...")
+                        st.write(f"2. 🧭 Routing Intent via {_settings.FAST_LLM_MODEL}...")
                         st.write("3. 🔎 Executing Hybrid Dense + Sparse BM25 RRF Search & FlashRank Reranking...")
                         st.write("4. ⚖️ Multi-Criteria Authoritative Batch Grading...")
-                        st.write("5. 📜 Synthesizing Cited Response & Deterministic Substring Verification...")
+                        st.write(f"5. 📜 Synthesizing Cited Response via {_settings.SYNTHESIS_LLM_MODEL} & Substring Verification...")
 
-                        final_state = agent.invoke({
-                            "question": query_input,
-                            "category_filter": cat_filter_val,
-                            "entity_type_filter": entity_type_filter_val,
-                            "effective_date": effective_date_filter,
-                            "historical_query": effective_historical_mode,
-                            "retry_count": 0,
-                            "search_query": query_input,
-                        })
+                        run_config = build_langfuse_run_config(
+                            tags=["streamlit", "compliance_qa"],
+                            metadata={
+                                "category_filter": cat_filter_val,
+                                "entity_type": entity_type_filter_val,
+                                "effective_date": effective_date_filter,
+                                "historical_mode": effective_historical_mode,
+                            },
+                        )
+                        invoke_kwargs = {"config": run_config} if run_config.get("callbacks") else {}
+                        try:
+                            final_state = agent.invoke(
+                                {
+                                    "question": query_input,
+                                    "category_filter": cat_filter_val,
+                                    "entity_type_filter": entity_type_filter_val,
+                                    "effective_date": effective_date_filter,
+                                    "historical_query": effective_historical_mode,
+                                    "retry_count": 0,
+                                    "search_query": query_input,
+                                },
+                                **invoke_kwargs,
+                            )
+                        except Exception as exc:
+                            final_state = {}
+                            st.error(f"Compliance pipeline execution failed: {exc}")
+                        finally:
+                            if run_config.get("callbacks"):
+                                flush_langfuse()
+
                         resp_obj = final_state.get("final_response")
                         if resp_obj:
                             final_resp = resp_obj.model_dump()
@@ -306,12 +347,13 @@ with tab1:
 
             if final_resp:
                 # Render Badges
-                c1, c2, c3 = st.columns(3)
+                c1, c2, c3, c4 = st.columns(4)
                 risk = final_resp.get("risk_level", "INFO")
-                risk_color = "🔴" if risk in ["HIGH", "CRITICAL"] else "🟡" if risk == "MEDIUM" else "🟢"
+                risk_color = "🔴" if risk in ["HIGH", "CRITICAL", "UNVERIFIED"] else "🟡" if risk == "MEDIUM" else "🟢"
                 c1.markdown(f"**Regulatory Risk Tier:** {risk_color} `{risk}`")
-                c2.markdown(f"**Execution Latency:** `{elapsed_ms:.1f}ms`")
-                c3.markdown(f"**Cache Telemetry:** `{'⚡ Cache Hit (0 Tokens)' if cache_hit else f'Fresh RAG Pass ({retries} retries)'}`")
+                c2.markdown(f"**Evidence / Status:** `{final_resp.get('evidence_sufficiency', 'SUFFICIENT')}` | `{final_resp.get('applicable_status', 'ACTIVE')}`")
+                c3.markdown(f"**Execution Latency:** `{elapsed_ms:.1f}ms`")
+                c4.markdown(f"**Cache Telemetry:** `{'⚡ Cache Hit (0 Tokens)' if cache_hit else f'Fresh RAG Pass ({retries} retries)'}`")
 
                 st.markdown("### Compliance Synthesis")
                 st.info(final_resp.get("answer", ""))
@@ -324,10 +366,14 @@ with tab1:
                         is_verified = cit.get("verified", False)
                         v_status = cit.get("verification_status", "UNVERIFIED")
                         badge = f"✅ **✓ Verified** (`{v_status}`)" if is_verified else f"⚠️ **Unverified** (`{v_status}`)"
-                        page_str = f"Page {cit.get('page_number')}" if cit.get('page_number') else cit.get('source_location', 'N/A')
+                        page_str = f"Page {cit.get('page_number')}" if cit.get('page_number') else (cit.get('source_location') or 'N/A')
                         with st.expander(f"Citation {idx}: {cit.get('circular_name')} — {cit.get('section_clause')} ({page_str})"):
                             st.markdown(f"**Verification Status:** {badge}")
-                            st.markdown(f"**Verbatim Quote from Authoritative Regulatory Text:**")
+                            if cit.get("document_id"):
+                                st.markdown(f"**Document ID:** `{cit['document_id']}`")
+                            if cit.get("source_url"):
+                                st.markdown(f"**Official Source URL:** {cit['source_url']}")
+                            st.markdown("**Verbatim Quote from Authoritative Regulatory Text:**")
                             _vq = cit.get("verbatim_quote", "")
                             st.code('"' + _vq + '"', language="text")
             else:
@@ -368,9 +414,14 @@ with tab2:
             with st.spinner("Decomposing atomic stipulations and auditing against RBI Master Directions..."):
                 if backend_connected:
                     try:
+                        audit_payload: Dict[str, Any] = {"contract_text": contract_text_area}
+                        if entity_type_filter_val:
+                            audit_payload["entity_type"] = entity_type_filter_val
+                        if effective_date_filter:
+                            audit_payload["effective_date"] = effective_date_filter
                         resp = requests.post(
                             f"{FASTAPI_URL}/api/v1/audit",
-                            json={"contract_text": contract_text_area},
+                            json=audit_payload,
                             timeout=60.0
                         )
                         if resp.status_code == 200:
@@ -384,8 +435,15 @@ with tab2:
                     in_res = get_inprocess_resources()
                     auditor = in_res.get("auditor")
                     if auditor:
-                        rep = auditor(contract_text_area)
-                        report_data = rep.model_dump()
+                        try:
+                            rep = auditor(
+                                contract_text_area,
+                                entity_type=entity_type_filter_val,
+                                as_of_date=effective_date_filter,
+                            )
+                            report_data = rep.model_dump()
+                        except Exception as exc:
+                            st.error(f"In-process contract audit failed: {exc}")
 
             if report_data:
                 overall_verdict = report_data.get("overall_verdict", "REVIEW_REQUIRED")
@@ -403,14 +461,17 @@ with tab2:
                 else:
                     st.info(f"ℹ️ **OVERALL COMPLIANCE VERDICT: {overall_verdict}** — {summary}")
 
-                st.metric("Audit Latency", f"{latency_ms:.1f}ms")
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Audit Latency", f"{latency_ms:.1f}ms")
+                m2.metric("Verified Findings", f"{report_data.get('verified_obligations_count', 0)}")
+                m3.metric("Flagged Violations", f"{report_data.get('flagged_violations_count', 0)}")
                 st.markdown("### Clause-by-Clause Statutory Findings")
 
                 for i, finding in enumerate(findings, 1):
                     f_status = finding.get("compliance_status", "REVIEW_REQUIRED")
                     if f_status in ["FAIL", "NON_COMPLIANT"]:
                         status_icon = "❌ FAIL"
-                    elif f_status in ["REVIEW_REQUIRED", "INSUFFICIENT_EVIDENCE"]:
+                    elif f_status in ["REVIEW_REQUIRED", "INSUFFICIENT_EVIDENCE", "PARTIALLY_COMPLIANT"]:
                         status_icon = "⚠️ REVIEW REQUIRED"
                     else:
                         status_icon = "✅ PASS"
@@ -418,13 +479,19 @@ with tab2:
                     excerpt = finding.get("contract_excerpt", "")
                     with st.expander(f"Finding {i}: [{status_icon}] {excerpt[:80]}..."):
                         st.markdown(f"**Contractual Excerpt:** `{excerpt}`")
-                        st.markdown(f"**Compliance Status:** `{f_status}`")
+                        st.markdown(
+                            f"**Compliance Status:** `{f_status}` | "
+                            f"**Risk Tier:** `{finding.get('risk_level', 'MEDIUM')}` | "
+                            f"**Verification:** `{finding.get('verification_status', 'UNVERIFIED')}`"
+                        )
+                        if finding.get("obligation_id"):
+                            st.markdown(f"**Obligation ID:** `{finding['obligation_id']}`")
                         source = finding.get("regulatory_source") or finding.get("circular_name")
                         clause = finding.get("applicable_clause") or finding.get("violated_clause")
                         page = finding.get("page_number")
                         if source or clause:
-                            page_str = f"Page {page}" if page else finding.get("source_location", "")
-                            st.markdown(f"**Governing Regulation:** `{source or 'RBI Master Direction'}` ({clause}, {page_str})")
+                            loc_detail = f"Page {page}" if page else (finding.get("source_location") or "Unpaginated / Electronic Source")
+                            st.markdown(f"**Governing Regulation:** `{source or 'RBI Master Direction'}` ({clause}, {loc_detail})")
                         if finding.get("verbatim_rbi_rule"):
                             st.markdown(f"**Verbatim Statutory Rule:** *\"{finding['verbatim_rbi_rule']}\"*")
                         st.markdown("**Mandatory Legal Remediation Rewrite:**")

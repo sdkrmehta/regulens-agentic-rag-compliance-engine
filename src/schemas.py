@@ -162,6 +162,9 @@ class QueryRequest(BaseModel):
     effective_date: Optional[str] = Field(
         None, description="Target effective date for point-in-time regulatory evaluation (YYYY-MM-DD)"
     )
+    use_cache: bool = Field(
+        default=True, description="Whether to consult and write through the entity-scoped semantic cache"
+    )
 
 
 class QueryResponse(BaseModel):
@@ -173,4 +176,9 @@ class QueryResponse(BaseModel):
 
 class ContractAuditRequest(BaseModel):
     contract_text: str = Field(..., description="Raw text of drafted contract or fintech clause to audit")
-    entity_type: Optional[str] = Field(default="NBFC", description="Regulated Entity type (Bank, NBFC, LSP, PSO)")
+    entity_type: Optional[str] = Field(
+        default=None, description="Optional Regulated Entity type filter (Bank, NBFC, LSP, PSO)"
+    )
+    effective_date: Optional[str] = Field(
+        default=None, description="Optional point-in-time evaluation date (YYYY-MM-DD)"
+    )

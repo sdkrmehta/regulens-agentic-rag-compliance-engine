@@ -1,18 +1,103 @@
 """LangGraph Cyclic State Machine for RBI Regulatory Compliance Engine."""
 
-from typing import Literal
-from langgraph.graph import StateGraph, START, END
+import logging
+import os
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from src.agent.state import AgentState
+from langgraph.graph import END, START, StateGraph
+
 from src.agent.nodes import (
-    router_node,
-    retrieve_node,
-    grader_node,
-    rewriter_node,
-    generator_node,
-    out_of_scope_node,
     fallback_node,
+    generator_node,
+    grader_node,
+    out_of_scope_node,
+    retrieve_node,
+    rewriter_node,
+    router_node,
 )
+from src.agent.state import AgentState
+from src.config import settings
+
+logger = logging.getLogger(__name__)
+
+_LANGFUSE_CLIENT_CACHE: Dict[Tuple[str, str], Any] = {}
+_PLACEHOLDER_PREFIXES = ("pk-lf-your", "sk-lf-your", "your_", "placeholder")
+
+
+def _is_usable_key(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    cleaned = value.strip()
+    if not cleaned or cleaned in {"pk-lf-...", "sk-lf-..."}:
+        return False
+    lowered = cleaned.lower()
+    return not any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
+
+
+def _resolve_langfuse_credentials() -> Optional[Tuple[str, str, str]]:
+    """Return (public_key, secret_key, host) when usable Langfuse keys are configured."""
+    pub = os.getenv("LANGFUSE_PUBLIC_KEY") or settings.LANGFUSE_PUBLIC_KEY
+    env_sec = os.getenv("LANGFUSE_SECRET_KEY")
+    cfg_sec = settings.LANGFUSE_SECRET_KEY.get_secret_value() if settings.LANGFUSE_SECRET_KEY else None
+    sec = env_sec or cfg_sec
+    host = (os.getenv("LANGFUSE_HOST") or settings.LANGFUSE_HOST or "https://cloud.langfuse.com").strip()
+    if _is_usable_key(pub) and _is_usable_key(sec):
+        return pub.strip(), sec.strip(), host
+    return None
+
+
+def is_langfuse_configured() -> bool:
+    """Return True when valid Langfuse observability credentials are available."""
+    return _resolve_langfuse_credentials() is not None
+
+
+def get_langfuse_callbacks() -> List[Any]:
+    """Build LangChain/LangGraph Langfuse CallbackHandler instances when configured."""
+    creds = _resolve_langfuse_credentials()
+    if not creds:
+        return []
+    pub, sec, host = creds
+    try:
+        from langfuse import Langfuse
+        from langfuse.langchain import CallbackHandler
+
+        cache_key = (pub, host)
+        if cache_key not in _LANGFUSE_CLIENT_CACHE:
+            _LANGFUSE_CLIENT_CACHE[cache_key] = Langfuse(
+                public_key=pub,
+                secret_key=sec,
+                host=host,
+                tracing_enabled=True,
+            )
+        return [CallbackHandler(public_key=pub)]
+    except Exception as exc:
+        logger.warning("Langfuse CallbackHandler unavailable: %s", exc)
+        return []
+
+
+def build_langfuse_run_config(
+    tags: Optional[List[str]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build LangGraph RunnableConfig with Langfuse callbacks when observability is active."""
+    callbacks = get_langfuse_callbacks()
+    if not callbacks:
+        return {}
+    config: Dict[str, Any] = {"callbacks": callbacks}
+    if tags:
+        config["tags"] = tags
+    if metadata:
+        config["metadata"] = {k: v for k, v in metadata.items() if v is not None}
+    return config
+
+
+def flush_langfuse() -> None:
+    """Flush buffered Langfuse spans without failing request/shutdown paths."""
+    for client in list(_LANGFUSE_CLIENT_CACHE.values()):
+        try:
+            client.flush()
+        except Exception as exc:
+            logger.debug("Langfuse flush skipped: %s", exc)
 
 
 def route_by_intent(state: AgentState) -> Literal["out_of_scope_node", "retrieve_node"]:
