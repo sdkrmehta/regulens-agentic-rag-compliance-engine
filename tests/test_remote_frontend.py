@@ -1,4 +1,4 @@
-"""Tests for Phase 1: Remote-only frontend architecture, URL scoping, and lazy imports."""
+"""Tests for Phases 1–2: Remote-only frontend, lazy imports, liveness, metrics cache, and timeouts."""
 
 from __future__ import annotations
 
@@ -8,13 +8,53 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-import pytest
+from fastapi.testclient import TestClient
 import requests
 from streamlit.testing.v1 import AppTest
 
 from frontend import remote_client
 
 APP_PATH = str(Path(__file__).resolve().parents[1] / "frontend" / "app.py")
+
+
+def _sample_metrics_payload():
+    return {
+        "indexed_chunks": 100,
+        "indexed_chunks_available": True,
+        "parent_clauses": 25,
+        "active_circulars_count": 3,
+        "repealed_circulars_count": 1,
+        "corpus_version": "test-v1",
+        "fast_llm_model": "fast-model",
+        "synthesis_llm_model": "synth-model",
+        "langfuse_configured": False,
+        "regulatory_integrity_verified": True,
+        "cache_telemetry": {"hit_ratio": 0.5, "hits": 1, "misses": 1},
+    }
+
+
+def _make_get_dispatcher(live_payload=None, metrics_payload=None, call_log=None):
+    live_data = live_payload if live_payload is not None else {"status": "alive"}
+    metrics_data = metrics_payload if metrics_payload is not None else _sample_metrics_payload()
+
+    def _fake_get(url, **kwargs):
+        if call_log is not None:
+            call_log.append((url, kwargs))
+        resp = Mock()
+        resp.status_code = 200
+        if url.endswith("/api/v1/live"):
+            resp.json.return_value = live_data
+        elif url.endswith("/api/v1/metrics"):
+            resp.json.return_value = metrics_data
+        else:
+            resp.status_code = 404
+            resp.text = "Not Found"
+        return resp
+
+    return _fake_get
+
+
+# ----------------- PHASE 1 TESTS -----------------
 
 
 def test_candidate_backend_urls_respects_explicit_fastapi_url(monkeypatch):
@@ -100,8 +140,8 @@ def test_remote_only_disconnected_shows_error_and_blocks_query_and_audit(monkeyp
     at = AppTest.from_file(APP_PATH, default_timeout=10)
     at.run()
 
-    # Must only probe explicit FASTAPI_URL, never localhost/docker
-    assert called_urls == ["https://tunnel.example.com/api/v1/metrics"]
+    # Must only probe explicit FASTAPI_URL /api/v1/live, never localhost/docker
+    assert called_urls == ["https://tunnel.example.com/api/v1/live"]
     assert any("Remote Backend Disconnected" in e.value for e in at.sidebar.error)
     assert any("Retry / Reconnect" in b.label for b in at.sidebar.button)
     assert any("Remote FastAPI Backend Unavailable" in e.value for e in at.error)
@@ -123,23 +163,7 @@ def test_remote_only_post_failures_never_fall_back_to_inprocess(monkeypatch):
     monkeypatch.setenv("REMOTE_BACKEND_ONLY", "true")
     monkeypatch.setenv("FASTAPI_URL", "https://tunnel.example.com")
 
-    metrics_resp = Mock()
-    metrics_resp.status_code = 200
-    metrics_resp.json.return_value = {
-        "indexed_chunks": 100,
-        "indexed_chunks_available": True,
-        "parent_clauses": 25,
-        "active_circulars_count": 3,
-        "repealed_circulars_count": 1,
-        "corpus_version": "test-v1",
-        "fast_llm_model": "fast-model",
-        "synthesis_llm_model": "synth-model",
-        "langfuse_configured": False,
-        "regulatory_integrity_verified": True,
-        "cache_telemetry": {"hit_ratio": 0.5, "hits": 1, "misses": 1},
-    }
-
-    monkeypatch.setattr(requests, "get", lambda *a, **kw: metrics_resp)
+    monkeypatch.setattr(requests, "get", _make_get_dispatcher())
     monkeypatch.setattr(requests, "post", Mock(side_effect=requests.Timeout("tunnel timeout")))
 
     at = AppTest.from_file(APP_PATH, default_timeout=10)
@@ -147,35 +171,19 @@ def test_remote_only_post_failures_never_fall_back_to_inprocess(monkeypatch):
 
     assert any("FastAPI Backend Connected" in s.value for s in at.sidebar.success)
 
-    # Query fails over HTTP -> must report error, never trigger standalone RAG
+    # Query fails over HTTP -> must report timeout error, never trigger standalone RAG
     at.text_input[0].set_value("What is the cooling-off period?").run()
     next(b for b in at.button if b.label == "Query RBI Compliance Engine").click().run()
-    assert any("Remote compliance query failed" in e.value for e in at.error)
+    assert any("timed out" in e.value for e in at.error)
 
-    # Audit fails over HTTP -> must report error, never trigger standalone auditor
+    # Audit fails over HTTP -> must report timeout error, never trigger standalone auditor
     next(b for b in at.button if b.label == "Run RBI Statutory Audit").click().run()
-    assert any("Remote contract audit failed" in e.value for e in at.error)
+    assert any("timed out" in e.value for e in at.error)
 
 
 def test_remote_only_successful_query_and_audit(monkeypatch):
     monkeypatch.setenv("REMOTE_BACKEND_ONLY", "true")
     monkeypatch.setenv("FASTAPI_URL", "https://tunnel.example.com")
-
-    metrics_resp = Mock()
-    metrics_resp.status_code = 200
-    metrics_resp.json.return_value = {
-        "indexed_chunks": 42,
-        "indexed_chunks_available": True,
-        "parent_clauses": 10,
-        "active_circulars_count": 3,
-        "repealed_circulars_count": 1,
-        "corpus_version": "test-v1",
-        "fast_llm_model": "fast-model",
-        "synthesis_llm_model": "synth-model",
-        "langfuse_configured": False,
-        "regulatory_integrity_verified": True,
-        "cache_telemetry": {"hit_ratio": 0.0, "hits": 0, "misses": 0},
-    }
 
     def fake_post(url, **kwargs):
         resp = Mock()
@@ -212,7 +220,7 @@ def test_remote_only_successful_query_and_audit(monkeypatch):
             }
         return resp
 
-    monkeypatch.setattr(requests, "get", lambda *a, **kw: metrics_resp)
+    monkeypatch.setattr(requests, "get", _make_get_dispatcher())
     monkeypatch.setattr(requests, "post", fake_post)
 
     at = AppTest.from_file(APP_PATH, default_timeout=10)
@@ -259,3 +267,152 @@ def test_standalone_mode_works_when_remote_only_disabled(monkeypatch):
     at.run()
 
     assert any("Standalone Mode" in info.value for info in at.sidebar.info)
+
+
+# ----------------- PHASE 2 TESTS -----------------
+
+
+def test_api_live_endpoint_avoids_qdrant_models_and_external_rbi_calls(monkeypatch):
+    import src.api.main as api
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("Expensive or external operation should not run in /api/v1/live")
+
+    monkeypatch.setattr(api, "verify_regulatory_document_integrity", _fail)
+    monkeypatch.setattr(api, "get_parent_docstore", _fail)
+    monkeypatch.setattr(api, "get_qdrant_client", _fail)
+    monkeypatch.setattr(api, "get_dense_model", _fail)
+    monkeypatch.setattr(api, "lifespan_state", {})
+
+    client = TestClient(api.app)
+    resp = client.get("/api/v1/live")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "alive"
+    assert "timestamp" in data
+
+
+def test_metrics_endpoint_caches_regulatory_integrity_verification(monkeypatch):
+    import src.api.main as api
+
+    calls = {"count": 0}
+
+    def fake_integrity():
+        calls["count"] += 1
+        return {"all_valid": True, "verified_count": 3}
+
+    class _FakeClient:
+        def get_collection(self, _name):
+            return type("C", (), {"points_count": 50})()
+
+    class _FakeStore:
+        def refresh_active_collection(self):
+            return "col_active"
+
+    class _FakeCache:
+        def get_telemetry(self):
+            return {"hits": 1, "misses": 0, "hit_ratio": 1.0}
+
+    monkeypatch.setenv("INTEGRITY_CACHE_TTL_SECONDS", "300")
+    monkeypatch.setattr(api, "verify_regulatory_document_integrity", fake_integrity)
+    monkeypatch.setattr(api, "get_parent_docstore", lambda: {"p1": {}})
+    monkeypatch.setattr(
+        api,
+        "lifespan_state",
+        {"client": _FakeClient(), "vector_store": _FakeStore(), "cache": _FakeCache()},
+    )
+    api.invalidate_integrity_cache()
+
+    client = TestClient(api.app)
+    r1 = client.get("/api/v1/metrics")
+    r2 = client.get("/api/v1/metrics")
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()["regulatory_integrity_verified"] is True
+    assert calls["count"] == 1
+
+    api.invalidate_integrity_cache()
+    r3 = client.get("/api/v1/metrics")
+    assert r3.status_code == 200
+    assert calls["count"] == 2
+
+
+def test_frontend_caches_metrics_and_manual_refresh_invalidates_cache(monkeypatch):
+    monkeypatch.setenv("REMOTE_BACKEND_ONLY", "true")
+    monkeypatch.setenv("FASTAPI_URL", "https://tunnel.example.com")
+    monkeypatch.setenv("METRICS_CACHE_TTL_SECONDS", "30")
+    monkeypatch.setenv("BACKEND_HEALTH_TIMEOUT_SECONDS", "9")
+    monkeypatch.setenv("BACKEND_REQUEST_TIMEOUT_SECONDS", "150")
+
+    get_calls = []
+    post_calls = []
+
+    def fake_post(url, **kwargs):
+        post_calls.append((url, kwargs))
+        resp = Mock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "response": {
+                "answer": "Answer",
+                "citations": [],
+                "risk_level": "LOW",
+                "evidence_sufficiency": "SUFFICIENT",
+                "applicable_status": "ACTIVE",
+            },
+            "cache_hit": False,
+            "retry_count": 0,
+            "latency_ms": 10.0,
+        }
+        return resp
+
+    monkeypatch.setattr(requests, "get", _make_get_dispatcher(call_log=get_calls))
+    monkeypatch.setattr(requests, "post", fake_post)
+
+    # Initial load: 1 /api/v1/live + 1 /api/v1/metrics
+    at = AppTest.from_file(APP_PATH, default_timeout=10)
+    at.run()
+
+    live_calls = [c for c in get_calls if c[0].endswith("/api/v1/live")]
+    metrics_calls = [c for c in get_calls if c[0].endswith("/api/v1/metrics")]
+    assert len(live_calls) == 1
+    assert len(metrics_calls) == 1
+    assert live_calls[0][1]["timeout"] == 9.0
+    assert metrics_calls[0][1]["timeout"] == 9.0
+
+    # Rerun via query submission: /api/v1/live runs again, /api/v1/metrics uses 30s cache!
+    at.text_input[0].set_value("Cooling-off period?").run()
+    next(b for b in at.button if b.label == "Query RBI Compliance Engine").click().run()
+
+    metrics_calls_after_query = [c for c in get_calls if c[0].endswith("/api/v1/metrics")]
+    assert len(metrics_calls_after_query) == 1
+    assert len(post_calls) == 1
+    assert post_calls[0][1]["timeout"] == 150.0
+
+    # Manual refresh clears cache and fetches fresh metrics
+    next(b for b in at.sidebar.button if "Refresh Metrics" in b.label).click().run()
+    metrics_calls_after_refresh = [c for c in get_calls if c[0].endswith("/api/v1/metrics")]
+    assert len(metrics_calls_after_refresh) == 2
+
+
+def test_frontend_detects_backend_disconnection_on_subsequent_rerun(monkeypatch):
+    monkeypatch.setenv("REMOTE_BACKEND_ONLY", "true")
+    monkeypatch.setenv("FASTAPI_URL", "https://tunnel.example.com")
+
+    state = {"online": True}
+    base_get = _make_get_dispatcher()
+
+    def toggling_get(url, **kwargs):
+        if not state["online"]:
+            raise requests.ConnectionError("laptop went to sleep")
+        return base_get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", toggling_get)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=10)
+    at.run()
+    assert any("FastAPI Backend Connected" in s.value for s in at.sidebar.success)
+
+    # Simulate laptop/tunnel going offline before next rerun
+    state["online"] = False
+    next(b for b in at.sidebar.button if "Refresh Metrics" in b.label).click().run()
+    assert any("Remote Backend Disconnected" in e.value for e in at.sidebar.error)
+    assert any("Remote FastAPI Backend Unavailable" in e.value for e in at.error)

@@ -1,7 +1,9 @@
 """Asynchronous FastAPI Backend Service for RBI Regulatory Compliance Engine."""
 
+import os
 import time
 import json
+import threading
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Dict, Any, Optional, List
@@ -40,6 +42,65 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 
 # Global state loaded at lifespan boot
 lifespan_state: Dict[str, Any] = {}
+
+_INTEGRITY_CACHE_LOCK = threading.Lock()
+_INTEGRITY_CACHE: Dict[str, Any] = {
+    "fn": None,
+    "registry_mtime_ns": None,
+    "timestamp": 0.0,
+    "result": None,
+}
+
+
+def _get_integrity_cache_ttl(all_valid: bool) -> float:
+    """Return TTL in seconds for cached regulatory integrity verification results."""
+    default_ttl = 300.0 if all_valid else 60.0
+    raw = os.getenv("INTEGRITY_CACHE_TTL_SECONDS", "").strip()
+    if not raw:
+        return default_ttl
+    try:
+        parsed = float(raw)
+        return max(0.0, parsed)
+    except ValueError:
+        return default_ttl
+
+
+def invalidate_integrity_cache() -> None:
+    """Clear the cached regulatory integrity verification result."""
+    with _INTEGRITY_CACHE_LOCK:
+        _INTEGRITY_CACHE.update(
+            {"fn": None, "registry_mtime_ns": None, "timestamp": 0.0, "result": None}
+        )
+
+
+def _get_cached_integrity_status() -> Dict[str, Any]:
+    """Return regulatory integrity status using a TTL cache to prevent repeated RBI HTTP calls."""
+    fn = verify_regulatory_document_integrity
+    registry_path = ROOT_DIR / "data" / "regulatory_registry.json"
+    try:
+        registry_mtime_ns = registry_path.stat().st_mtime_ns if registry_path.exists() else None
+    except OSError:
+        registry_mtime_ns = None
+
+    now = time.monotonic()
+    with _INTEGRITY_CACHE_LOCK:
+        cached_result = _INTEGRITY_CACHE["result"]
+        if (
+            cached_result is not None
+            and _INTEGRITY_CACHE["fn"] is fn
+            and _INTEGRITY_CACHE["registry_mtime_ns"] == registry_mtime_ns
+        ):
+            ttl = _get_integrity_cache_ttl(bool(cached_result.get("all_valid", False)))
+            if ttl > 0.0 and (now - _INTEGRITY_CACHE["timestamp"]) < ttl:
+                return cached_result
+
+    result = fn()
+    with _INTEGRITY_CACHE_LOCK:
+        _INTEGRITY_CACHE["fn"] = fn
+        _INTEGRITY_CACHE["registry_mtime_ns"] = registry_mtime_ns
+        _INTEGRITY_CACHE["timestamp"] = time.monotonic()
+        _INTEGRITY_CACHE["result"] = result
+    return result
 
 
 def _load_registry_data() -> Dict[str, Any]:
@@ -86,6 +147,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/api/v1/live")
+def liveness_check():
+    """Lightweight liveness probe with zero Qdrant, model, or external HTTP calls."""
+    return {
+        "status": "alive",
+        "service": "RBI Compliance Agentic Microservice",
+        "version": "3.0.0",
+        "timestamp": time.time(),
+    }
 
 
 @app.get("/health")
@@ -192,7 +264,7 @@ def get_system_metrics():
         "fast_llm_model": settings.FAST_LLM_MODEL,
         "synthesis_llm_model": settings.SYNTHESIS_LLM_MODEL,
         "langfuse_configured": is_langfuse_configured(),
-        "regulatory_integrity_verified": verify_regulatory_document_integrity().get("all_valid", False),
+        "regulatory_integrity_verified": _get_cached_integrity_status().get("all_valid", False),
         "cache_telemetry": cache.get_telemetry(),
         "slas": {
             "cold_retrieval_target_s": 2.2,

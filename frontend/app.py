@@ -18,8 +18,11 @@ import streamlit as st
 from frontend.remote_client import (
     build_backend_headers,
     format_backend_error,
+    get_backend_health_timeout,
+    get_backend_request_timeout,
     get_candidate_backend_urls,
     get_configured_fastapi_url,
+    get_metrics_cache_ttl,
     is_remote_backend_only,
     sanitize_url_for_display,
 )
@@ -34,10 +37,17 @@ st.set_page_config(
 REMOTE_BACKEND_ONLY = is_remote_backend_only()
 FASTAPI_URL = get_configured_fastapi_url() or ("" if REMOTE_BACKEND_ONLY else "http://fastapi-backend:8000")
 _LAST_BACKEND_ERROR: Optional[str] = None
+_LAST_METRICS_ERROR: Optional[str] = None
+_METRICS_SESSION_KEY = "_backend_metrics_cache"
+
+
+def invalidate_metrics_cache() -> None:
+    """Clear cached dashboard metrics so the next rerun fetches fresh telemetry."""
+    st.session_state.pop(_METRICS_SESSION_KEY, None)
 
 
 def check_backend_health() -> Optional[Dict[str, Any]]:
-    """Probe FastAPI backend health and telemetry across allowed candidate URLs."""
+    """Probe lightweight FastAPI backend liveness (/api/v1/live) across allowed URLs."""
     global FASTAPI_URL, _LAST_BACKEND_ERROR
     candidate_urls = get_candidate_backend_urls()
     if not candidate_urls:
@@ -49,18 +59,56 @@ def check_backend_health() -> Optional[Dict[str, Any]]:
 
     last_error: Optional[str] = None
     headers = build_backend_headers()
+    health_timeout = get_backend_health_timeout()
     for base_url in candidate_urls:
         try:
-            resp = requests.get(f"{base_url}/api/v1/metrics", headers=headers, timeout=2.0)
+            resp = requests.get(f"{base_url}/api/v1/live", headers=headers, timeout=health_timeout)
             if resp.status_code == 200:
                 FASTAPI_URL = base_url
                 _LAST_BACKEND_ERROR = None
                 return resp.json()
             last_error = format_backend_error(base_url, status_code=resp.status_code, detail=resp.text)
         except Exception as exc:
-            last_error = format_backend_error(base_url, exc=exc)
+            last_error = format_backend_error(base_url, exc=exc, timeout_seconds=health_timeout)
 
     _LAST_BACKEND_ERROR = last_error or "FastAPI backend is unreachable."
+    return None
+
+
+def fetch_backend_metrics(base_url: str, force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+    """Fetch dashboard metrics from /api/v1/metrics with session-level TTL caching."""
+    global _LAST_METRICS_ERROR
+    if not base_url:
+        return None
+
+    ttl = get_metrics_cache_ttl()
+    now = time.monotonic()
+    cached = st.session_state.get(_METRICS_SESSION_KEY)
+    if (
+        not force_refresh
+        and isinstance(cached, dict)
+        and cached.get("url") == base_url
+        and (now - cached.get("fetched_at", 0.0)) < ttl
+    ):
+        _LAST_METRICS_ERROR = None
+        return cached.get("data")
+
+    headers = build_backend_headers()
+    health_timeout = get_backend_health_timeout()
+    try:
+        resp = requests.get(f"{base_url}/api/v1/metrics", headers=headers, timeout=health_timeout)
+        if resp.status_code == 200:
+            data = resp.json()
+            st.session_state[_METRICS_SESSION_KEY] = {
+                "url": base_url,
+                "fetched_at": time.monotonic(),
+                "data": data,
+            }
+            _LAST_METRICS_ERROR = None
+            return data
+        _LAST_METRICS_ERROR = format_backend_error(base_url, status_code=resp.status_code, detail=resp.text)
+    except Exception as exc:
+        _LAST_METRICS_ERROR = format_backend_error(base_url, exc=exc, timeout_seconds=health_timeout)
     return None
 
 
@@ -80,8 +128,13 @@ def _is_standalone_langfuse_configured() -> bool:
     return is_langfuse_configured()
 
 
-backend_metrics = check_backend_health()
-backend_connected = backend_metrics is not None
+live_status = check_backend_health()
+backend_connected = live_status is not None
+backend_metrics: Optional[Dict[str, Any]] = None
+if backend_connected:
+    backend_metrics = fetch_backend_metrics(FASTAPI_URL)
+else:
+    invalidate_metrics_cache()
 
 # Fallback in-process resource loader (strictly disabled in remote-only mode)
 _inprocess_resources = None
@@ -119,27 +172,32 @@ st.sidebar.divider()
 if backend_connected:
     display_url = sanitize_url_for_display(FASTAPI_URL)
     st.sidebar.success(f"🟢 **FastAPI Backend Connected** (`{display_url}`)")
-    if st.sidebar.button("🔄 Refresh Backend Status"):
+    if st.sidebar.button("🔄 Refresh Metrics & Reconnect"):
+        invalidate_metrics_cache()
         st.rerun()
-    indexed_chunks = backend_metrics.get("indexed_chunks", 0)
-    if backend_metrics.get("indexed_chunks_available") is False:
+    metrics_data = backend_metrics or {}
+    if backend_metrics is None:
+        st.sidebar.warning(_LAST_METRICS_ERROR or "Dashboard metrics are temporarily unavailable.")
+    indexed_chunks = metrics_data.get("indexed_chunks", "Unavailable" if backend_metrics is None else 0)
+    if metrics_data.get("indexed_chunks_available") is False:
         indexed_chunks = "Unavailable"
-    parent_clauses = backend_metrics.get("parent_clauses", 0)
-    active_circulars = backend_metrics.get("active_circulars_count", 0)
-    repealed_circulars = backend_metrics.get("repealed_circulars_count", 0)
-    corpus_version = backend_metrics.get("corpus_version", "unknown")
-    telemetry = backend_metrics.get("cache_telemetry", {})
+    parent_clauses = metrics_data.get("parent_clauses", "Unavailable" if backend_metrics is None else 0)
+    active_circulars = metrics_data.get("active_circulars_count", "N/A" if backend_metrics is None else 0)
+    repealed_circulars = metrics_data.get("repealed_circulars_count", 0)
+    corpus_version = metrics_data.get("corpus_version", "unknown")
+    telemetry = metrics_data.get("cache_telemetry", {})
     hit_ratio = telemetry.get("hit_ratio", 0.0)
     cache_hits = telemetry.get("hits", 0)
     cache_misses = telemetry.get("misses", 0)
-    regulatory_integrity_verified = bool(backend_metrics.get("regulatory_integrity_verified", False))
-    langfuse_active = bool(backend_metrics.get("langfuse_configured", False))
-    fast_model_label = backend_metrics.get("fast_llm_model", "Configured on backend")
-    synth_model_label = backend_metrics.get("synthesis_llm_model", "Configured on backend")
+    regulatory_integrity_verified = bool(metrics_data.get("regulatory_integrity_verified", False))
+    langfuse_active = bool(metrics_data.get("langfuse_configured", False))
+    fast_model_label = metrics_data.get("fast_llm_model", "Configured on backend")
+    synth_model_label = metrics_data.get("synthesis_llm_model", "Configured on backend")
 elif REMOTE_BACKEND_ONLY:
     st.sidebar.error("🔴 **Remote Backend Disconnected** (Remote-Only Mode)")
     st.sidebar.caption(_LAST_BACKEND_ERROR or "Remote FastAPI backend is unavailable.")
     if st.sidebar.button("🔄 Retry / Reconnect to Backend"):
+        invalidate_metrics_cache()
         st.rerun()
     indexed_chunks = "Unavailable"
     parent_clauses = "Unavailable"
@@ -260,6 +318,7 @@ if REMOTE_BACKEND_ONLY and not backend_connected:
         "Please ensure your local FastAPI server, Qdrant container, and Cloudflare Tunnel are active, then retry."
     )
     if st.button("🔄 Retry Connection", key="main_retry_backend"):
+        invalidate_metrics_cache()
         st.rerun()
 
 tab1, tab2 = st.tabs(["📋 Tab 1: Regulatory Compliance Assistant (Cited Q&A)", "🔍 Tab 2: Fintech Contract Clause Auditor"])
@@ -308,11 +367,12 @@ with tab1:
                             "historical_mode": effective_historical_mode,
                             "use_cache": enable_cache,
                         }
+                        request_timeout = get_backend_request_timeout()
                         resp = requests.post(
                             f"{FASTAPI_URL}/api/v1/query",
                             json=payload,
                             headers=build_backend_headers(),
-                            timeout=60.0,
+                            timeout=request_timeout,
                         )
                         if resp.status_code == 200:
                             data = resp.json()
@@ -326,7 +386,9 @@ with tab1:
                             )
                             st.error(remote_error_msg)
                     except Exception as e:
-                        remote_error_msg = format_backend_error(FASTAPI_URL, exc=e)
+                        remote_error_msg = format_backend_error(
+                            FASTAPI_URL, exc=e, timeout_seconds=get_backend_request_timeout()
+                        )
                         if REMOTE_BACKEND_ONLY:
                             st.error(remote_error_msg)
                         else:
@@ -499,11 +561,12 @@ with tab2:
                             audit_payload["entity_type"] = entity_type_filter_val
                         if effective_date_filter:
                             audit_payload["effective_date"] = effective_date_filter
+                        request_timeout = get_backend_request_timeout()
                         resp = requests.post(
                             f"{FASTAPI_URL}/api/v1/audit",
                             json=audit_payload,
                             headers=build_backend_headers(),
-                            timeout=60.0
+                            timeout=request_timeout,
                         )
                         if resp.status_code == 200:
                             report_data = resp.json()
@@ -516,7 +579,9 @@ with tab2:
                             else:
                                 st.warning(f"Backend audit returned status {resp.status_code}. Using in-process fallback.")
                     except Exception as e:
-                        remote_audit_error = format_backend_error(FASTAPI_URL, exc=e)
+                        remote_audit_error = format_backend_error(
+                            FASTAPI_URL, exc=e, timeout_seconds=get_backend_request_timeout()
+                        )
                         if REMOTE_BACKEND_ONLY:
                             st.error(remote_audit_error)
                         else:

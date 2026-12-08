@@ -10,6 +10,8 @@ import os
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
+import requests
+
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
@@ -22,9 +24,36 @@ def parse_bool_env(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in _TRUE_VALUES
 
 
+def get_positive_float_env(name: str, default: float) -> float:
+    """Read a positive float environment variable with safe fallback."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+        return value if value > 0.0 else default
+    except ValueError:
+        return default
+
+
 def is_remote_backend_only() -> bool:
     """Return True when the frontend must only talk to a remote FastAPI backend."""
     return parse_bool_env("REMOTE_BACKEND_ONLY", default=False)
+
+
+def get_backend_health_timeout() -> float:
+    """Return timeout in seconds for health/liveness and metrics HTTP checks."""
+    return get_positive_float_env("BACKEND_HEALTH_TIMEOUT_SECONDS", 8.0)
+
+
+def get_backend_request_timeout() -> float:
+    """Return timeout in seconds for compliance query and contract audit requests."""
+    return get_positive_float_env("BACKEND_REQUEST_TIMEOUT_SECONDS", 120.0)
+
+
+def get_metrics_cache_ttl() -> float:
+    """Return TTL in seconds for caching backend dashboard metrics in session state."""
+    return get_positive_float_env("METRICS_CACHE_TTL_SECONDS", 30.0)
 
 
 def get_configured_fastapi_url() -> Optional[str]:
@@ -68,6 +97,7 @@ def format_backend_error(
     exc: Optional[Exception] = None,
     status_code: Optional[int] = None,
     detail: str = "",
+    timeout_seconds: Optional[float] = None,
 ) -> str:
     """Build a concise, secret-free diagnostic message for backend connectivity failures."""
     safe_url = sanitize_url_for_display(url)
@@ -77,6 +107,12 @@ def format_backend_error(
             clean_detail = clean_detail[:200] + "..."
         suffix = f": {clean_detail}" if clean_detail else ""
         return f"Backend at {safe_url} returned HTTP {status_code}{suffix}."
+    if isinstance(exc, requests.Timeout):
+        limit = f" after {timeout_seconds:.0f}s" if timeout_seconds else ""
+        return (
+            f"Request to FastAPI backend at {safe_url} timed out{limit}. "
+            "Check tunnel latency, local laptop load, or increase the configured timeout."
+        )
     if exc is not None:
         return (
             f"Unable to reach FastAPI backend at {safe_url} ({type(exc).__name__}). "
