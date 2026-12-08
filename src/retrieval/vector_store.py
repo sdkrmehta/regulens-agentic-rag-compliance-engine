@@ -1,5 +1,6 @@
 """Hybrid Vector Engine combining Dense (bge-small-en-v1.5) and Sparse (BM25) with Metadata Filtering."""
 
+import atexit
 import json
 import hashlib
 import logging
@@ -12,6 +13,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Any, Optional, Tuple
+from urllib.parse import urlparse
 
 from fastembed import TextEmbedding, SparseTextEmbedding
 from qdrant_client import QdrantClient, models
@@ -30,10 +32,26 @@ _PARENT_DOCSTORE_PATH: Optional[str] = None
 _PARENT_DOCSTORE_MTIME_NS: Optional[int] = None
 _REGULATORY_REGISTRY_MAP: Optional[Dict[str, Dict[str, Any]]] = None
 _QDRANT_CLIENT: Optional[QdrantClient] = None
+_QDRANT_CLIENT_CONFIG: Optional[Tuple[Any, ...]] = None
+_QDRANT_CLIENT_GUARD = threading.Lock()
+_EMBEDDED_LOCK_FD: Optional[int] = None
+_EMBEDDED_LOCK_PATH: Optional[str] = None
 _QDRANT_OFFLINE: bool = False
 _ATOMIC_REINDEX_LOCKS: Dict[str, threading.Lock] = {}
 _ATOMIC_REINDEX_LOCKS_GUARD = threading.Lock()
 _STALE_STAGING_GRACE_SECONDS = 24 * 60 * 60
+
+
+class QdrantConnectionError(RuntimeError):
+    """Raised when connecting to Qdrant fails or configuration is invalid."""
+
+
+class QdrantAuthenticationError(QdrantConnectionError):
+    """Raised when Qdrant rejects the configured API key."""
+
+
+class QdrantEmbeddedLockError(QdrantConnectionError):
+    """Raised when embedded Qdrant storage is already locked by another process."""
 
 
 @contextmanager
@@ -181,29 +199,288 @@ def get_parent_docstore(docstore_path: str = "data/parent_docstore.json") -> Dic
     return _PARENT_DOCSTORE
 
 
-def get_qdrant_client() -> QdrantClient:
-    global _QDRANT_CLIENT
-    if _QDRANT_CLIENT is None:
-        client_created = False
-        try:
-            import urllib.request
-            urllib.request.urlopen(f"{settings.QDRANT_URL}/collections", timeout=0.08)
-            api_key = settings.QDRANT_API_KEY.get_secret_value() if (settings.QDRANT_API_KEY and settings.QDRANT_API_KEY.get_secret_value()) else None
-            _QDRANT_CLIENT = QdrantClient(
-                url=settings.QDRANT_URL,
-                api_key=api_key,
-                timeout=0.08,
-                check_compatibility=False
-            )
-            client_created = True
-        except Exception:
-            client_created = False
+def _sanitize_qdrant_url(url: str) -> str:
+    """Return scheme/host/port representation of Qdrant URL without userinfo or query."""
+    if not url:
+        return "unconfigured"
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.hostname:
+        port_part = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{parsed.hostname}{port_part}"
+    return url.split("?", 1)[0].split("#", 1)[0]
 
-        if not client_created:
-            storage_path = Path("./qdrant_storage")
-            storage_path.mkdir(parents=True, exist_ok=True)
-            _QDRANT_CLIENT = QdrantClient(path=str(storage_path), check_compatibility=False)
-    return _QDRANT_CLIENT
+
+def _read_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+        return value if value > 0.0 else default
+    except ValueError:
+        return default
+
+
+def _read_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+        return value if value >= 1 else default
+    except ValueError:
+        return default
+
+
+def get_qdrant_mode() -> str:
+    """Return validated Qdrant operating mode ('server' or 'embedded')."""
+    raw_mode = os.getenv("QDRANT_MODE")
+    if raw_mode is None or not raw_mode.strip():
+        raw_mode = getattr(settings, "QDRANT_MODE", "server")
+    mode = str(raw_mode).strip().lower()
+    if mode not in {"server", "embedded"}:
+        raise QdrantConnectionError(
+            f"Unsupported QDRANT_MODE='{mode}'. Expected 'server' or 'embedded'."
+        )
+    return mode
+
+
+def resolve_qdrant_connection_config() -> Dict[str, Any]:
+    """Resolve explicit Qdrant connection configuration from environment and settings."""
+    mode = get_qdrant_mode()
+
+    env_url = os.getenv("QDRANT_URL")
+    env_host = os.getenv("QDRANT_HOST")
+    env_port = os.getenv("QDRANT_PORT")
+    if env_url and env_url.strip():
+        qdrant_url = env_url.strip().rstrip("/")
+    elif env_host and env_host.strip():
+        port = _read_positive_int_env("QDRANT_PORT", int(getattr(settings, "QDRANT_PORT", 6333)))
+        qdrant_url = f"http://{env_host.strip()}:{port}"
+    else:
+        qdrant_url = str(getattr(settings, "QDRANT_URL", "http://localhost:6333")).strip().rstrip("/")
+        if env_port and env_port.strip() and getattr(settings, "QDRANT_HOST", None):
+            port = _read_positive_int_env("QDRANT_PORT", int(getattr(settings, "QDRANT_PORT", 6333)))
+            qdrant_url = f"http://{settings.QDRANT_HOST}:{port}"
+
+    env_key = os.getenv("QDRANT_API_KEY")
+    if env_key is not None:
+        api_key = env_key.strip() or None
+    elif settings.QDRANT_API_KEY:
+        api_key = settings.QDRANT_API_KEY.get_secret_value().strip() or None
+    else:
+        api_key = None
+
+    timeout = _read_positive_float_env(
+        "QDRANT_TIMEOUT_SECONDS", float(getattr(settings, "QDRANT_TIMEOUT_SECONDS", 10.0))
+    )
+    retries = _read_positive_int_env(
+        "QDRANT_CONNECT_RETRIES", int(getattr(settings, "QDRANT_CONNECT_RETRIES", 3))
+    )
+    raw_delay = os.getenv("QDRANT_CONNECT_RETRY_DELAY_SECONDS")
+    if raw_delay is not None and raw_delay.strip():
+        try:
+            retry_delay = max(0.0, float(raw_delay.strip()))
+        except ValueError:
+            retry_delay = float(getattr(settings, "QDRANT_CONNECT_RETRY_DELAY_SECONDS", 1.0))
+    else:
+        retry_delay = max(0.0, float(getattr(settings, "QDRANT_CONNECT_RETRY_DELAY_SECONDS", 1.0)))
+
+    embedded_path = (
+        os.getenv("QDRANT_EMBEDDED_PATH")
+        or getattr(settings, "QDRANT_EMBEDDED_PATH", "./qdrant_storage")
+    ).strip()
+
+    return {
+        "mode": mode,
+        "url": qdrant_url,
+        "api_key": api_key,
+        "timeout": timeout,
+        "retries": retries,
+        "retry_delay": retry_delay,
+        "embedded_path": embedded_path,
+    }
+
+
+def _is_qdrant_auth_error(exc: Exception) -> bool:
+    """Detect HTTP 401/403 authentication errors from Qdrant client exceptions."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None:
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    if status_code in (401, 403):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in ("401", "403", "unauthorized", "forbidden", "invalid api key", "wrong api key")
+    )
+
+
+def _acquire_embedded_storage_lock(storage_path: Path) -> int:
+    """Acquire a non-blocking cross-process advisory lock to prevent embedded DB corruption."""
+    lock_file = storage_path / ".embedded.lock"
+    fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError as exc:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise QdrantEmbeddedLockError(
+            f"Embedded Qdrant storage at '{storage_path}' is already locked by another process. "
+            "Concurrent embedded access risks index corruption; use QDRANT_MODE=server with Docker Qdrant instead."
+        ) from exc
+
+
+def _release_embedded_storage_lock_unlocked() -> None:
+    global _EMBEDDED_LOCK_FD, _EMBEDDED_LOCK_PATH
+    if _EMBEDDED_LOCK_FD is not None:
+        try:
+            os.lseek(_EMBEDDED_LOCK_FD, 0, os.SEEK_SET)
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(_EMBEDDED_LOCK_FD, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(_EMBEDDED_LOCK_FD, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(_EMBEDDED_LOCK_FD)
+        except OSError:
+            pass
+        _EMBEDDED_LOCK_FD = None
+        _EMBEDDED_LOCK_PATH = None
+
+
+def _reset_qdrant_client_unlocked() -> None:
+    global _QDRANT_CLIENT, _QDRANT_CLIENT_CONFIG
+    if _QDRANT_CLIENT is not None:
+        close_fn = getattr(_QDRANT_CLIENT, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+        _QDRANT_CLIENT = None
+        _QDRANT_CLIENT_CONFIG = None
+    _release_embedded_storage_lock_unlocked()
+
+
+def reset_qdrant_client() -> None:
+    """Close any cached Qdrant client and release embedded storage locks."""
+    with _QDRANT_CLIENT_GUARD:
+        _reset_qdrant_client_unlocked()
+
+
+atexit.register(reset_qdrant_client)
+
+
+def get_qdrant_client() -> QdrantClient:
+    """Return a validated QdrantClient according to explicit QDRANT_MODE ('server' or 'embedded')."""
+    global _QDRANT_CLIENT, _QDRANT_CLIENT_CONFIG, _QDRANT_OFFLINE, _EMBEDDED_LOCK_FD, _EMBEDDED_LOCK_PATH
+    cfg = resolve_qdrant_connection_config()
+    mode = cfg["mode"]
+    qdrant_url = cfg["url"]
+    api_key = cfg["api_key"]
+    timeout = cfg["timeout"]
+    retries = cfg["retries"]
+    retry_delay = cfg["retry_delay"]
+    embedded_path = cfg["embedded_path"]
+
+    resolved_embedded = str(Path(embedded_path).resolve()) if mode == "embedded" else ""
+    api_key_digest = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
+    config_sig = (mode, qdrant_url if mode == "server" else "", api_key_digest, timeout, resolved_embedded)
+
+    with _QDRANT_CLIENT_GUARD:
+        if _QDRANT_CLIENT is not None and _QDRANT_CLIENT_CONFIG == config_sig:
+            return _QDRANT_CLIENT
+
+        if _QDRANT_CLIENT is not None:
+            _reset_qdrant_client_unlocked()
+
+        if mode == "server":
+            parsed = urlparse(qdrant_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                raise QdrantConnectionError(
+                    f"Invalid QDRANT_URL '{_sanitize_qdrant_url(qdrant_url)}' for QDRANT_MODE=server."
+                )
+
+            safe_url = _sanitize_qdrant_url(qdrant_url)
+            last_exc: Optional[Exception] = None
+            for attempt in range(1, retries + 1):
+                client: Optional[QdrantClient] = None
+                try:
+                    client = QdrantClient(
+                        url=qdrant_url,
+                        api_key=api_key,
+                        timeout=timeout,
+                        check_compatibility=False,
+                    )
+                    client.get_collections()
+                    _QDRANT_CLIENT = client
+                    _QDRANT_CLIENT_CONFIG = config_sig
+                    _QDRANT_OFFLINE = False
+                    logger.info("Connected to Qdrant server at %s (timeout=%.1fs)", safe_url, timeout)
+                    return _QDRANT_CLIENT
+                except Exception as exc:
+                    if client is not None:
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+                    if _is_qdrant_auth_error(exc):
+                        raise QdrantAuthenticationError(
+                            f"Qdrant server at {safe_url} rejected authentication credentials. "
+                            "Verify QDRANT_API_KEY matches your Qdrant configuration."
+                        ) from exc
+                    last_exc = exc
+                    logger.warning(
+                        "Qdrant server connection attempt %d/%d to %s failed: %s",
+                        attempt,
+                        retries,
+                        safe_url,
+                        exc,
+                    )
+                    if attempt < retries and retry_delay > 0.0:
+                        time.sleep(retry_delay)
+
+            raise QdrantConnectionError(
+                f"Failed to connect to Qdrant server at {safe_url} after {retries} attempt(s): {last_exc}. "
+                "Start local Docker Qdrant (`docker compose up -d qdrant`) or verify QDRANT_URL. "
+                "Silent fallback to embedded ./qdrant_storage is disabled when QDRANT_MODE=server."
+            ) from last_exc
+
+        # Explicit QDRANT_MODE=embedded for local single-process development/testing
+        storage_path = Path(resolved_embedded)
+        storage_path.mkdir(parents=True, exist_ok=True)
+        lock_fd = _acquire_embedded_storage_lock(storage_path)
+        _EMBEDDED_LOCK_FD = lock_fd
+        _EMBEDDED_LOCK_PATH = str(storage_path)
+        try:
+            client = QdrantClient(path=str(storage_path), check_compatibility=False)
+        except Exception as exc:
+            _release_embedded_storage_lock_unlocked()
+            raise QdrantEmbeddedLockError(
+                f"Failed to open embedded Qdrant storage at '{storage_path}': {exc}. "
+                "Ensure no other process is accessing this directory or switch to QDRANT_MODE=server."
+            ) from exc
+
+        _QDRANT_CLIENT = client
+        _QDRANT_CLIENT_CONFIG = config_sig
+        _QDRANT_OFFLINE = False
+        logger.warning("Qdrant initialized in explicit embedded mode at %s", storage_path)
+        return _QDRANT_CLIENT
 
 
 def _ensure_valid_point_id(raw_id: Any) -> Any:

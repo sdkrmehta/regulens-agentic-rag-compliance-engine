@@ -17,7 +17,12 @@ from src.ingestion.chunker import (
     restore_docstore_and_reset_cache,
 )
 from src.ingestion.integrity import require_verified_regulatory_sources
-from src.retrieval.vector_store import RBIHybridVectorStore
+from src.retrieval.vector_store import (
+    RBIHybridVectorStore,
+    _sanitize_qdrant_url,
+    get_qdrant_client,
+    resolve_qdrant_connection_config,
+)
 
 HTML_SOURCES = [
     ("RBI_KYC_2016", "kyc_html.html", "KYC", "data/processed_md/rbi_kyc_master_direction.md"),
@@ -48,6 +53,15 @@ def main(export_html: bool = False):
 
     require_verified_regulatory_sources()
 
+    qdrant_cfg = resolve_qdrant_connection_config()
+    target_desc = (
+        _sanitize_qdrant_url(qdrant_cfg["url"])
+        if qdrant_cfg["mode"] == "server"
+        else qdrant_cfg["embedded_path"]
+    )
+    print(f"[QDRANT] Mode={qdrant_cfg['mode']} Target={target_desc}")
+    qdrant_client = get_qdrant_client()
+
     chunker = TwoTierChunker(
         parent_token_limit=1500,
         child_token_size=256,
@@ -63,7 +77,7 @@ def main(export_html: bool = False):
     # If persistence fails after promotion, restore the previous docstore before
     # allowing the vector store to roll the active alias back.
     docstore_path = ROOT_DIR / "data" / "parent_docstore.json"
-    store = RBIHybridVectorStore(docstore_path=str(docstore_path))
+    store = RBIHybridVectorStore(client=qdrant_client, docstore_path=str(docstore_path))
     previous_docstore = docstore_path.read_bytes() if docstore_path.exists() else None
 
     def _persist_docstore():

@@ -25,6 +25,7 @@ from src.retrieval.vector_store import (
     get_parent_docstore,
     get_dense_model,
     get_sparse_model,
+    reset_qdrant_client,
     RBIHybridVectorStore,
 )
 from src.retrieval.reranker import get_ranker
@@ -132,6 +133,7 @@ async def lifespan(app: FastAPI):
     yield
     print("[SHUTDOWN] Cleaning up server resources...")
     flush_langfuse()
+    reset_qdrant_client()
     lifespan_state.clear()
 
 

@@ -16,7 +16,12 @@ from src.ingestion.chunker import (
     restore_docstore_and_reset_cache,
 )
 from src.ingestion.integrity import require_verified_regulatory_sources
-from src.retrieval.vector_store import RBIHybridVectorStore
+from src.retrieval.vector_store import (
+    RBIHybridVectorStore,
+    _sanitize_qdrant_url,
+    get_qdrant_client,
+    resolve_qdrant_connection_config,
+)
 
 CORPUS_REGISTRY = load_corpus_registry_entries()
 
@@ -30,6 +35,15 @@ def main(target_collection: str = None, recreate: bool = False):
     # hashes. Each registered source must also match reviewed anchors on RBI's
     # current official publication page. This is intentionally fail-closed.
     require_verified_regulatory_sources()
+
+    qdrant_cfg = resolve_qdrant_connection_config()
+    target_desc = (
+        _sanitize_qdrant_url(qdrant_cfg["url"])
+        if qdrant_cfg["mode"] == "server"
+        else qdrant_cfg["embedded_path"]
+    )
+    print(f"[QDRANT] Mode={qdrant_cfg['mode']} Target={target_desc}")
+    qdrant_client = get_qdrant_client()
 
     chunker = TwoTierChunker(
         parent_token_limit=1500,
@@ -45,7 +59,7 @@ def main(target_collection: str = None, recreate: bool = False):
     # promoted to production.  This prevents the disk docstore from diverging
     # from Qdrant when indexing fails partway through.
     docstore_path = ROOT_DIR / "data" / "parent_docstore.json"
-    vector_store = RBIHybridVectorStore(docstore_path=str(docstore_path))
+    vector_store = RBIHybridVectorStore(client=qdrant_client, docstore_path=str(docstore_path))
     col = target_collection or vector_store.collection_name
     previous_docstore = docstore_path.read_bytes() if docstore_path.exists() else None
 

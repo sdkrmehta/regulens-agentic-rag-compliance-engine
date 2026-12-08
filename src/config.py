@@ -17,10 +17,15 @@ class Settings(BaseSettings):
     SYNTHESIS_LLM_MODEL: str = "openai/gpt-oss-120b"
 
     # Qdrant Vector DB Settings
+    QDRANT_MODE: str = "server"
     QDRANT_HOST: Optional[str] = None
     QDRANT_PORT: int = 6333
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: Optional[SecretStr] = None
+    QDRANT_TIMEOUT_SECONDS: float = 10.0
+    QDRANT_CONNECT_RETRIES: int = 3
+    QDRANT_CONNECT_RETRY_DELAY_SECONDS: float = 1.0
+    QDRANT_EMBEDDED_PATH: str = "./qdrant_storage"
     QDRANT_COLLECTION: str = "rbi_compliance_hybrid"
     CACHE_COLLECTION: str = "query_semantic_cache"
 
