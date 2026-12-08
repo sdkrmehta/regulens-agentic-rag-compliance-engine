@@ -92,6 +92,21 @@ def sanitize_url_for_display(url: str) -> str:
     return url.split("?", 1)[0].split("#", 1)[0]
 
 
+def _scrub_secret(text: str) -> str:
+    """Remove any configured backend API key from strings before display or logging."""
+    cleaned = text or ""
+    secret = os.getenv("FASTAPI_API_KEY", "").strip()
+    if secret:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+def get_configured_api_key() -> Optional[str]:
+    """Return configured FASTAPI_API_KEY from environment without caching in session state."""
+    raw = os.getenv("FASTAPI_API_KEY", "").strip()
+    return raw or None
+
+
 def format_backend_error(
     url: str,
     exc: Optional[Exception] = None,
@@ -101,8 +116,19 @@ def format_backend_error(
 ) -> str:
     """Build a concise, secret-free diagnostic message for backend connectivity failures."""
     safe_url = sanitize_url_for_display(url)
+    if status_code in (401, 403):
+        return (
+            f"Authentication failed against FastAPI backend at {safe_url} (HTTP {status_code}). "
+            "Ensure FASTAPI_API_KEY is configured consistently in Render and your local .env file."
+        )
+    if status_code == 503:
+        clean_detail = _scrub_secret((detail or "").strip())
+        if len(clean_detail) > 200:
+            clean_detail = clean_detail[:200] + "..."
+        suffix = f": {clean_detail}" if clean_detail else ""
+        return f"Backend at {safe_url} returned HTTP 503{suffix}."
     if status_code is not None:
-        clean_detail = (detail or "").strip()
+        clean_detail = _scrub_secret((detail or "").strip())
         if len(clean_detail) > 200:
             clean_detail = clean_detail[:200] + "..."
         suffix = f": {clean_detail}" if clean_detail else ""
@@ -122,5 +148,8 @@ def format_backend_error(
 
 
 def build_backend_headers() -> Dict[str, str]:
-    """Return HTTP headers for backend requests (extended with auth in Phase 3)."""
+    """Return HTTP headers for backend requests including X-API-Key when configured."""
+    api_key = get_configured_api_key()
+    if api_key:
+        return {"X-API-Key": api_key}
     return {}

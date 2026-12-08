@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     MAX_AGENT_RETRIES: int = 2
     CORPUS_VERSION: str = "3.0"
 
+    # API Security & CORS
+    FASTAPI_API_KEY: Optional[SecretStr] = None
+    FASTAPI_REQUIRE_AUTH: bool = False
+    CORS_ALLOWED_ORIGINS: str = ""
+
     # Langfuse Observability
     LANGFUSE_PUBLIC_KEY: Optional[str] = None
     LANGFUSE_SECRET_KEY: Optional[SecretStr] = None

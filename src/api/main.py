@@ -1,5 +1,6 @@
 """Asynchronous FastAPI Backend Service for RBI Regulatory Compliance Engine."""
 
+import hmac
 import os
 import time
 import json
@@ -8,8 +9,9 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Dict, Any, Optional, List
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.config import settings
 from src.schemas import (
@@ -133,6 +135,67 @@ async def lifespan(app: FastAPI):
     lifespan_state.clear()
 
 
+_PLACEHOLDER_SECRET_PREFIXES = (
+    "your_",
+    "replace_with_",
+    "changeme",
+    "placeholder",
+    "example_",
+)
+_PLACEHOLDER_EXACT = {"", "none", "null", "changeme", "secret"}
+
+
+def _raw_configured_api_key() -> str:
+    env_val = os.getenv("FASTAPI_API_KEY")
+    if env_val is not None:
+        return env_val.strip()
+    if settings.FASTAPI_API_KEY:
+        return settings.FASTAPI_API_KEY.get_secret_value().strip()
+    return ""
+
+
+def _is_usable_api_secret(value: str) -> bool:
+    cleaned = (value or "").strip()
+    lowered = cleaned.lower()
+    if lowered in _PLACEHOLDER_EXACT:
+        return False
+    if cleaned.startswith("<") and cleaned.endswith(">"):
+        return False
+    return not any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_SECRET_PREFIXES)
+
+
+def is_api_auth_required() -> bool:
+    """Return True when X-API-Key authentication must be enforced fail-closed."""
+    raw_flag = os.getenv("FASTAPI_REQUIRE_AUTH")
+    if raw_flag is not None:
+        flag = raw_flag.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        flag = bool(getattr(settings, "FASTAPI_REQUIRE_AUTH", False))
+    return flag or bool(_raw_configured_api_key())
+
+
+def get_expected_api_key() -> Optional[str]:
+    """Return usable configured API secret, or None when absent/placeholder."""
+    raw = _raw_configured_api_key()
+    return raw if _is_usable_api_secret(raw) else None
+
+
+def parse_cors_allowed_origins(raw_origins: Optional[str] = None) -> List[str]:
+    """Parse explicit CORS allowlist from environment without permitting wildcard '*'."""
+    value = raw_origins if raw_origins is not None else (
+        os.getenv("CORS_ALLOWED_ORIGINS")
+        if os.getenv("CORS_ALLOWED_ORIGINS") is not None
+        else getattr(settings, "CORS_ALLOWED_ORIGINS", "")
+    )
+    origins: List[str] = []
+    for item in (value or "").split(","):
+        origin = item.strip().rstrip("/")
+        if not origin or origin == "*":
+            continue
+        origins.append(origin)
+    return origins
+
+
 app = FastAPI(
     title="RBI Regulatory Compliance Engine API",
     version="3.0.0",
@@ -140,12 +203,35 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+
+@app.middleware("http")
+async def enforce_api_key_auth(request: Request, call_next):
+    """Enforce constant-time X-API-Key authentication across all endpoints when enabled."""
+    if is_api_auth_required():
+        expected_key = get_expected_api_key()
+        if expected_key is None:
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "API authentication is required but server credentials are not configured."},
+            )
+        provided_key = request.headers.get("X-API-Key")
+        if not provided_key or not hmac.compare_digest(
+            provided_key.encode("utf-8"),
+            expected_key.encode("utf-8"),
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: missing or invalid API key."},
+            )
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=parse_cors_allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key"],
 )
 
 

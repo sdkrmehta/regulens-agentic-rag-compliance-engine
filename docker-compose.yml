@@ -7,8 +7,8 @@ services:
     container_name: regulens-qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
@@ -29,7 +29,7 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./src:/app/src
       - ./data:/app/data
@@ -50,7 +50,7 @@ services:
     healthcheck:
       # Validate FastAPI responsiveness and docstore load via stdlib HTTP check
       # without requiring live outbound network checks during air-gapped startup.
-      test: ["CMD-SHELL", "python3 -c \"import json, sys, urllib.request; d=json.loads(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()); sys.exit(0 if d.get('status')=='healthy' and d.get('parent_sections_count', 0)>0 else 1)\""]
+      test: ["CMD-SHELL", "python3 -c \"import json, os, sys, urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/health', headers={'X-API-Key': os.getenv('FASTAPI_API_KEY', '')} if os.getenv('FASTAPI_API_KEY') else {}); d=json.loads(urllib.request.urlopen(req, timeout=3).read()); sys.exit(0 if d.get('status')=='healthy' and d.get('parent_sections_count', 0)>0 else 1)\""]
       interval: 10s
       timeout: 5s
       retries: 5

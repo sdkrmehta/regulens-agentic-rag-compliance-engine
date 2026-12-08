@@ -1,0 +1,39 @@
+{
+  "description": "Cloudflare Zero Trust Access template to protect the Render-hosted ReguLens Streamlit frontend behind authorized user authentication.",
+  "application": {
+    "name": "ReguLens Compliance Workstation",
+    "domain": "regulens.your-domain.com",
+    "type": "self_hosted",
+    "session_duration": "24h",
+    "auto_redirect_to_identity": true,
+    "http_only_cookie_attribute": true,
+    "same_site_cookie_attribute": "lax",
+    "enable_binding_cookie": true
+  },
+  "policies": [
+    {
+      "name": "Allow Authorized Compliance Analysts",
+      "decision": "allow",
+      "precedence": 1,
+      "include": [
+        {
+          "email": {
+            "email": "authorized-user@your-domain.com"
+          }
+        },
+        {
+          "email_domain": {
+            "domain": "your-company.com"
+          }
+        }
+      ],
+      "require": []
+    }
+  ],
+  "notes": [
+    "1. Add custom domain regulens.your-domain.com to your Render Web Service.",
+    "2. Point a proxied (orange-cloud) CNAME record in Cloudflare DNS to <your-render-service>.onrender.com.",
+    "3. Create a Self-Hosted Access Application in Cloudflare Zero Trust using this policy structure.",
+    "4. Do not expose Qdrant ports (6333/6334) or unauthenticated FastAPI endpoints in Cloudflare Tunnel."
+  ]
+}
