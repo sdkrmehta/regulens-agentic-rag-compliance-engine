@@ -10,14 +10,19 @@ if str(ROOT_DIR) not in sys.path:
 if "/app" not in sys.path:
     sys.path.insert(0, "/app")
 
-import os
 import time
 from typing import Dict, Any, Optional
 
 import requests
 import streamlit as st
-from src.agent.graph import build_langfuse_run_config, flush_langfuse, is_langfuse_configured
-from src.config import settings as _settings
+from frontend.remote_client import (
+    build_backend_headers,
+    format_backend_error,
+    get_candidate_backend_urls,
+    get_configured_fastapi_url,
+    is_remote_backend_only,
+    sanitize_url_for_display,
+)
 from src.query_scope import resolve_historical_mode
 
 st.set_page_config(
@@ -26,42 +31,66 @@ st.set_page_config(
     layout="wide",
 )
 
-FASTAPI_URL = os.getenv("FASTAPI_URL", "http://fastapi-backend:8000").rstrip("/")
+REMOTE_BACKEND_ONLY = is_remote_backend_only()
+FASTAPI_URL = get_configured_fastapi_url() or ("" if REMOTE_BACKEND_ONLY else "http://fastapi-backend:8000")
+_LAST_BACKEND_ERROR: Optional[str] = None
 
 
 def check_backend_health() -> Optional[Dict[str, Any]]:
-    """Probe FastAPI backend health and telemetry across candidate container & host URLs."""
-    global FASTAPI_URL
-    candidate_urls = [
-        FASTAPI_URL,
-        "http://fastapi-backend:8000",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000"
-    ]
-    seen = set()
+    """Probe FastAPI backend health and telemetry across allowed candidate URLs."""
+    global FASTAPI_URL, _LAST_BACKEND_ERROR
+    candidate_urls = get_candidate_backend_urls()
+    if not candidate_urls:
+        _LAST_BACKEND_ERROR = (
+            "FASTAPI_URL is not configured while REMOTE_BACKEND_ONLY=true. "
+            "Set FASTAPI_URL to your remote FastAPI backend URL."
+        )
+        return None
+
+    last_error: Optional[str] = None
+    headers = build_backend_headers()
     for base_url in candidate_urls:
-        if not base_url or base_url in seen:
-            continue
-        seen.add(base_url)
         try:
-            resp = requests.get(f"{base_url}/api/v1/metrics", timeout=2.0)
+            resp = requests.get(f"{base_url}/api/v1/metrics", headers=headers, timeout=2.0)
             if resp.status_code == 200:
                 FASTAPI_URL = base_url
+                _LAST_BACKEND_ERROR = None
                 return resp.json()
-        except Exception:
-            continue
+            last_error = format_backend_error(base_url, status_code=resp.status_code, detail=resp.text)
+        except Exception as exc:
+            last_error = format_backend_error(base_url, exc=exc)
+
+    _LAST_BACKEND_ERROR = last_error or "FastAPI backend is unreachable."
     return None
+
+
+def _get_standalone_settings():
+    """Lazily load backend settings only when standalone local execution is permitted."""
+    if is_remote_backend_only():
+        raise RuntimeError("Local settings import is disabled when REMOTE_BACKEND_ONLY=true.")
+    from src.config import settings as _settings
+    return _settings
+
+
+def _is_standalone_langfuse_configured() -> bool:
+    """Lazily check Langfuse configuration only in standalone local mode."""
+    if is_remote_backend_only():
+        return False
+    from src.agent.graph import is_langfuse_configured
+    return is_langfuse_configured()
 
 
 backend_metrics = check_backend_health()
 backend_connected = backend_metrics is not None
 
-# Fallback in-process resource loader
+# Fallback in-process resource loader (strictly disabled in remote-only mode)
 _inprocess_resources = None
 
 
 def get_inprocess_resources():
     global _inprocess_resources
+    if is_remote_backend_only():
+        return {}
     if _inprocess_resources is None:
         try:
             from src.retrieval.vector_store import RBIHybridVectorStore, get_parent_docstore
@@ -76,7 +105,7 @@ def get_inprocess_resources():
                 "agent": compliance_agent,
                 "auditor": audit_fintech_contract,
             }
-        except Exception as e:
+        except Exception:
             _inprocess_resources = {}
     return _inprocess_resources
 
@@ -88,7 +117,10 @@ st.sidebar.markdown("**Corpus:** Official RBI Master Directions (2025/2024 Activ
 st.sidebar.divider()
 
 if backend_connected:
-    st.sidebar.success(f"🟢 **FastAPI Backend Connected** (`{FASTAPI_URL}`)")
+    display_url = sanitize_url_for_display(FASTAPI_URL)
+    st.sidebar.success(f"🟢 **FastAPI Backend Connected** (`{display_url}`)")
+    if st.sidebar.button("🔄 Refresh Backend Status"):
+        st.rerun()
     indexed_chunks = backend_metrics.get("indexed_chunks", 0)
     if backend_metrics.get("indexed_chunks_available") is False:
         indexed_chunks = "Unavailable"
@@ -100,6 +132,27 @@ if backend_connected:
     hit_ratio = telemetry.get("hit_ratio", 0.0)
     cache_hits = telemetry.get("hits", 0)
     cache_misses = telemetry.get("misses", 0)
+    regulatory_integrity_verified = bool(backend_metrics.get("regulatory_integrity_verified", False))
+    langfuse_active = bool(backend_metrics.get("langfuse_configured", False))
+    fast_model_label = backend_metrics.get("fast_llm_model", "Configured on backend")
+    synth_model_label = backend_metrics.get("synthesis_llm_model", "Configured on backend")
+elif REMOTE_BACKEND_ONLY:
+    st.sidebar.error("🔴 **Remote Backend Disconnected** (Remote-Only Mode)")
+    st.sidebar.caption(_LAST_BACKEND_ERROR or "Remote FastAPI backend is unavailable.")
+    if st.sidebar.button("🔄 Retry / Reconnect to Backend"):
+        st.rerun()
+    indexed_chunks = "Unavailable"
+    parent_clauses = "Unavailable"
+    active_circulars = "N/A"
+    repealed_circulars = 0
+    corpus_version = "Unavailable"
+    hit_ratio = 0.0
+    cache_hits = 0
+    cache_misses = 0
+    regulatory_integrity_verified = False
+    langfuse_active = False
+    fast_model_label = "Remote backend unavailable"
+    synth_model_label = "Remote backend unavailable"
 else:
     st.sidebar.info("🟡 **Standalone Mode** (Direct In-Process Engine)")
     if st.sidebar.button("🔄 Connect to FastAPI Backend"):
@@ -131,11 +184,13 @@ else:
     cache_hits = telemetry.get("hits", 0)
     cache_misses = telemetry.get("misses", 0)
 
+    _standalone_settings = _get_standalone_settings()
+
     # Derive active/repealed counts and corpus version from the authoritative registry —
     # never hardcode these values so they stay accurate as documents are added or deprecated.
     _active_circulars = 0
     _repealed_circulars = 0
-    _corpus_version = getattr(_settings, "CORPUS_VERSION", "unknown")
+    _corpus_version = getattr(_standalone_settings, "CORPUS_VERSION", "unknown")
     integrity_status = False
     try:
         import json as _json
@@ -154,9 +209,9 @@ else:
     repealed_circulars = _repealed_circulars
     corpus_version = _corpus_version
     regulatory_integrity_verified = integrity_status
-
-if backend_connected:
-    regulatory_integrity_verified = bool(backend_metrics.get("regulatory_integrity_verified", False))
+    langfuse_active = _is_standalone_langfuse_configured()
+    fast_model_label = _standalone_settings.FAST_LLM_MODEL
+    synth_model_label = _standalone_settings.SYNTHESIS_LLM_MODEL
 
 col_s1, col_s2 = st.sidebar.columns(2)
 col_s1.metric("Indexed Chunks", f"{indexed_chunks:,}" if isinstance(indexed_chunks, int) else str(indexed_chunks))
@@ -186,22 +241,6 @@ effective_date_filter = effective_date_value.isoformat() if effective_date_value
 
 historical_mode = st.sidebar.toggle("Historical Regulatory Mode", value=False, help="Include repealed 2022 guidelines for point-in-time comparison")
 
-langfuse_active = (
-    bool(backend_metrics.get("langfuse_configured", False))
-    if backend_connected
-    else is_langfuse_configured()
-)
-fast_model_label = (
-    backend_metrics.get("fast_llm_model", _settings.FAST_LLM_MODEL)
-    if backend_connected
-    else _settings.FAST_LLM_MODEL
-)
-synth_model_label = (
-    backend_metrics.get("synthesis_llm_model", _settings.SYNTHESIS_LLM_MODEL)
-    if backend_connected
-    else _settings.SYNTHESIS_LLM_MODEL
-)
-
 st.sidebar.divider()
 st.sidebar.markdown("**Dual-Model Routing & Telemetry:**")
 st.sidebar.code(
@@ -213,6 +252,15 @@ st.sidebar.code(
 
 st.title("🛡️ ReguLens: Agentic RAG & Financial Compliance Engine")
 st.caption("Reserve Bank of India Master Directions (KYC, Digital Lending & Cyber Resilience) | 100% Free-Tier CPU Stack")
+
+if REMOTE_BACKEND_ONLY and not backend_connected:
+    st.error(
+        f"**Remote FastAPI Backend Unavailable:** {_LAST_BACKEND_ERROR or 'Connection failed.'} "
+        "In-process fallback is disabled (`REMOTE_BACKEND_ONLY=true`). "
+        "Please ensure your local FastAPI server, Qdrant container, and Cloudflare Tunnel are active, then retry."
+    )
+    if st.button("🔄 Retry Connection", key="main_retry_backend"):
+        st.rerun()
 
 tab1, tab2 = st.tabs(["📋 Tab 1: Regulatory Compliance Assistant (Cited Q&A)", "🔍 Tab 2: Fintech Contract Clause Auditor"])
 
@@ -235,12 +283,18 @@ with tab1:
     if st.button("Query RBI Compliance Engine", type="primary", use_container_width=True):
         if not query_input.strip():
             st.warning("Please enter a question.")
+        elif REMOTE_BACKEND_ONLY and not backend_connected:
+            st.error(
+                f"Cannot execute query because the remote FastAPI backend is disconnected: "
+                f"{_LAST_BACKEND_ERROR or 'Backend unavailable.'}"
+            )
         else:
             effective_historical_mode = resolve_historical_mode(query_input, historical_mode)
             start_t = time.time()
             final_resp = None
             cache_hit = False
             retries = 0
+            remote_error_msg: Optional[str] = None
 
             with st.status("Executing Agentic Compliance Pipeline...", expanded=True) as status_box:
                 if backend_connected:
@@ -254,7 +308,12 @@ with tab1:
                             "historical_mode": effective_historical_mode,
                             "use_cache": enable_cache,
                         }
-                        resp = requests.post(f"{FASTAPI_URL}/api/v1/query", json=payload, timeout=60.0)
+                        resp = requests.post(
+                            f"{FASTAPI_URL}/api/v1/query",
+                            json=payload,
+                            headers=build_backend_headers(),
+                            timeout=60.0,
+                        )
                         if resp.status_code == 200:
                             data = resp.json()
                             final_resp = data.get("response", {})
@@ -262,15 +321,23 @@ with tab1:
                             retries = data.get("retry_count", 0)
                             st.write(f"✓ Response received ({data.get('latency_ms', 0):.1f}ms).")
                         else:
-                            st.error(f"FastAPI error ({resp.status_code}): {resp.text}")
+                            remote_error_msg = format_backend_error(
+                                FASTAPI_URL, status_code=resp.status_code, detail=resp.text
+                            )
+                            st.error(remote_error_msg)
                     except Exception as e:
-                        st.warning(f"Backend HTTP call failed: {e}. Falling back to in-process execution.")
+                        remote_error_msg = format_backend_error(FASTAPI_URL, exc=e)
+                        if REMOTE_BACKEND_ONLY:
+                            st.error(remote_error_msg)
+                        else:
+                            st.warning(f"Backend HTTP call failed: {e}. Falling back to in-process execution.")
 
-                # Fallback to in-process execution if backend was not used or failed
-                if final_resp is None:
+                # Fallback to in-process execution ONLY when remote-only mode is disabled
+                if final_resp is None and not REMOTE_BACKEND_ONLY:
                     in_res = get_inprocess_resources()
                     cache = in_res.get("cache")
                     agent = in_res.get("agent")
+                    _settings = _get_standalone_settings()
 
                     if enable_cache and cache:
                         st.write("1. ⚡ Checking Entity-Scoped Semantic Cache (Cosine Threshold ≥ 0.93)...")
@@ -289,6 +356,8 @@ with tab1:
                             final_resp = cached_data["response"]
                             st.write("✓ Semantic Cache Hit! Intercepted repeat query with Entity Guard.")
                     if not cache_hit and agent:
+                        from src.agent.graph import build_langfuse_run_config, flush_langfuse
+
                         st.write(f"2. 🧭 Routing Intent via {_settings.FAST_LLM_MODEL}...")
                         st.write("3. 🔎 Executing Hybrid Dense + Sparse BM25 RRF Search & FlashRank Reranking...")
                         st.write("4. ⚖️ Multi-Criteria Authoritative Batch Grading...")
@@ -341,7 +410,10 @@ with tab1:
                                     corpus_version=corpus_version,
                                 )
 
-                status_box.update(label="✓ Compliance Evaluation Complete", state="complete", expanded=False)
+                if final_resp:
+                    status_box.update(label="✓ Compliance Evaluation Complete", state="complete", expanded=False)
+                else:
+                    status_box.update(label="✗ Compliance Evaluation Failed", state="error", expanded=True)
 
             elapsed_ms = (time.time() - start_t) * 1000.0
 
@@ -376,6 +448,8 @@ with tab1:
                             st.markdown("**Verbatim Quote from Authoritative Regulatory Text:**")
                             _vq = cit.get("verbatim_quote", "")
                             st.code('"' + _vq + '"', language="text")
+            elif remote_error_msg:
+                st.error(f"Remote compliance query failed: {remote_error_msg}")
             else:
                 st.error("No compliance response could be generated. Please verify service logs.")
 
@@ -409,8 +483,14 @@ with tab2:
     if st.button("Run RBI Statutory Audit", type="primary", use_container_width=True):
         if not contract_text_area.strip():
             st.warning("Please provide contract text.")
+        elif REMOTE_BACKEND_ONLY and not backend_connected:
+            st.error(
+                f"Cannot execute contract audit because the remote FastAPI backend is disconnected: "
+                f"{_LAST_BACKEND_ERROR or 'Backend unavailable.'}"
+            )
         else:
             report_data = None
+            remote_audit_error: Optional[str] = None
             with st.spinner("Decomposing atomic stipulations and auditing against RBI Master Directions..."):
                 if backend_connected:
                     try:
@@ -422,16 +502,27 @@ with tab2:
                         resp = requests.post(
                             f"{FASTAPI_URL}/api/v1/audit",
                             json=audit_payload,
+                            headers=build_backend_headers(),
                             timeout=60.0
                         )
                         if resp.status_code == 200:
                             report_data = resp.json()
                         else:
-                            st.warning(f"Backend audit returned status {resp.status_code}. Using in-process fallback.")
+                            remote_audit_error = format_backend_error(
+                                FASTAPI_URL, status_code=resp.status_code, detail=resp.text
+                            )
+                            if REMOTE_BACKEND_ONLY:
+                                st.error(remote_audit_error)
+                            else:
+                                st.warning(f"Backend audit returned status {resp.status_code}. Using in-process fallback.")
                     except Exception as e:
-                        st.warning(f"Backend audit request failed: {e}. Using in-process fallback.")
+                        remote_audit_error = format_backend_error(FASTAPI_URL, exc=e)
+                        if REMOTE_BACKEND_ONLY:
+                            st.error(remote_audit_error)
+                        else:
+                            st.warning(f"Backend audit request failed: {e}. Using in-process fallback.")
 
-                if report_data is None:
+                if report_data is None and not REMOTE_BACKEND_ONLY:
                     in_res = get_inprocess_resources()
                     auditor = in_res.get("auditor")
                     if auditor:
@@ -496,5 +587,7 @@ with tab2:
                             st.markdown(f"**Verbatim Statutory Rule:** *\"{finding['verbatim_rbi_rule']}\"*")
                         st.markdown("**Mandatory Legal Remediation Rewrite:**")
                         st.success(finding.get("remediation_advice", "Review clause with legal counsel."))
+            elif remote_audit_error:
+                st.error(f"Remote contract audit failed: {remote_audit_error}")
             else:
                 st.error("Audit failed to execute. Please verify engine connectivity.")
