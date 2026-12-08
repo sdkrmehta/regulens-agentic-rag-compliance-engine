@@ -1,0 +1,4 @@
+# Lightweight dependencies for Render Python Web Service (Streamlit frontend only).
+# Keep pins aligned with requirements.txt without installing backend AI/ML packages.
+streamlit==1.67.0
+requests==2.34.2

@@ -1,0 +1,15 @@
+# Cloudflare Named Tunnel configuration for exposing ONLY the local authenticated FastAPI service.
+# Copy to ~/.cloudflared/config.yml and replace placeholders with your real tunnel UUID and domain.
+#
+# NEVER add Qdrant ports (6333, 6334) or local database consoles to ingress rules.
+
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: C:/Users/YOUR_USERNAME/.cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  - hostname: api.your-domain.com
+    service: http://127.0.0.1:8000
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  - service: http_status:404

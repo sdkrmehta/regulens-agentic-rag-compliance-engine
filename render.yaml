@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: regulens-frontend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-frontend.txt
+    startCommand: streamlit run frontend/app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: REMOTE_BACKEND_ONLY
+        value: "true"
+      - key: FASTAPI_URL
+        sync: false
+      - key: FASTAPI_API_KEY
+        sync: false
+      - key: BACKEND_HEALTH_TIMEOUT_SECONDS
+        value: "8"
+      - key: BACKEND_REQUEST_TIMEOUT_SECONDS
+        value: "120"
+      - key: METRICS_CACHE_TTL_SECONDS
+        value: "30"
